@@ -12,6 +12,7 @@ use Illuminate\Http\Request;
 use App\Helpers\RandomHelper;
 use Illuminate\Http\Response;
 use App\Models\JenisPenilaian;
+use App\Services\RekapPresensi;
 use Illuminate\Support\Facades\Log;
 use App\Http\Controllers\Controller;
 use Illuminate\Support\Facades\Auth;
@@ -303,6 +304,7 @@ class PenilaianController extends Controller
                 'pertanyaan_jawaban' => $penilaian->pertanyaan_jawaban,
                 'total_pertanyaan' => $penilaian->total_pertanyaan,
                 'rata_rata' => $penilaian->rata_rata,
+                'rekap_presensi' => $penilaian->rekap_presensi,
                 'created_at' => $penilaian->created_at,
                 'updated_at' => $penilaian->updated_at,
             ];
@@ -317,6 +319,24 @@ class PenilaianController extends Controller
             'message' => 'Data penilaian berhasil ditampilkan.',
             'data' => $formatData,
             'pagination' => $paginationData
+        ], Response::HTTP_OK);
+    }
+
+    /** Dilihat penilai sebelum mengisi penilaian. */
+    public function rekapPresensi($userId)
+    {
+        if (!Gate::allows('view penilaianKaryawan')) {
+            return response()->json(new WithoutDataResource(Response::HTTP_FORBIDDEN, 'Anda tidak memiliki hak akses untuk melakukan proses ini.'), Response::HTTP_FORBIDDEN);
+        }
+        $user = User::find($userId);
+        if (!$user) {
+            return response()->json(new WithoutDataResource(Response::HTTP_NOT_FOUND, 'Karyawan tidak ditemukan.'), Response::HTTP_NOT_FOUND);
+        }
+
+        return response()->json([
+            'status' => Response::HTTP_OK,
+            'message' => "Rekap presensi karyawan '{$user->nama}' berhasil ditampilkan.",
+            'data' => RekapPresensi::untukPenilaian($user),
         ], Response::HTTP_OK);
     }
 
@@ -370,13 +390,19 @@ class PenilaianController extends Controller
             return response()->json(new WithoutDataResource(Response::HTTP_NOT_FOUND, 'Karyawan dinilai tidak ditemukan.'), Response::HTTP_NOT_FOUND);
         }
 
+        // Nilai dihitung di server; kiriman frontend hanya dipakai bila format jawabannya tidak dikenali
+        $jawaban = json_decode($data['pertanyaan_jawaban'], true);
+        $nilai = collect(is_array($jawaban) ? $jawaban : [])->pluck('jawaban');
+        $dikenali = $nilai->isNotEmpty() && $nilai->every(fn ($n) => is_numeric($n));
+
         $penilaian = Penilaian::create([
             'user_dinilai' => $userDinilai->id,
             'user_penilai' => auth()->user()->id,
             'jenis_penilaian_id' => $data['jenis_penilaian_id'],
-            'pertanyaan_jawaban' => json_decode($data['pertanyaan_jawaban']),
-            'total_pertanyaan' => $data['total_pertanyaan'],
-            'rata_rata' => $data['rata_rata'],
+            'pertanyaan_jawaban' => $jawaban,
+            'total_pertanyaan' => $dikenali ? $nilai->count() : $data['total_pertanyaan'],
+            'rata_rata' => $dikenali ? (int) round($nilai->avg()) : $data['rata_rata'],
+            'rekap_presensi' => RekapPresensi::untukPenilaian($userDinilai),
         ]);
 
         // Kirim notifikasi kepada user yang dinilai
@@ -427,7 +453,7 @@ class PenilaianController extends Controller
             ], Response::HTTP_NOT_FOUND);
         }
 
-        $baseUrl = env('STORAGE_SERVER_DOMAIN');
+        $baseUrl = config('storage_server.public_url');
         $formattedData = $karyawanBelumDinilai->map(function ($user) use ($baseUrl) {
             return [
                 'user' => [

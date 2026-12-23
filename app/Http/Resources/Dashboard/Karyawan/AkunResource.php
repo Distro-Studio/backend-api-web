@@ -65,7 +65,7 @@ class AkunResource extends JsonResource
                     'file_id' => $akun->foto_profiles->file_id,
                     'nama' => $akun->foto_profiles->nama,
                     'nama_file' => $akun->foto_profiles->nama_file,
-                    'path' => env('STORAGE_SERVER_DOMAIN') . $akun->foto_profiles->path,
+                    'path' => config('storage_server.public_url') . $akun->foto_profiles->path,
                     'ext' => $akun->foto_profiles->ext,
                     'size' => $akun->foto_profiles->size,
                 ] : null,

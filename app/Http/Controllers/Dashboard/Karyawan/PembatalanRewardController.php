@@ -223,7 +223,7 @@ class PembatalanRewardController extends Controller
                 return response()->json(new WithoutDataResource(Response::HTTP_NOT_FOUND, 'Data lembur karyawan tidak ditemukan.'), Response::HTTP_NOT_FOUND);
             }
 
-            $baseUrl = env('STORAGE_SERVER_DOMAIN');
+            $baseUrl = config('storage_server.public_url');
             $formattedData = $dataPembatalanReward->map(function ($pembatalanReward) use ($baseUrl) {
                 $unitKerja = $pembatalanReward->data_karyawans->unit_kerjas;
                 $nik = $pembatalanReward->data_karyawans;

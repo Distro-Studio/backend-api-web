@@ -90,7 +90,7 @@ class KaryawanResource extends JsonResource
                         'file_id' => $karyawan->users->foto_profiles->file_id,
                         'nama' => $karyawan->users->foto_profiles->nama,
                         'nama_file' => $karyawan->users->foto_profiles->nama_file,
-                        'path' => env('STORAGE_SERVER_DOMAIN') . $karyawan->users->foto_profiles->path,
+                        'path' => config('storage_server.public_url') . $karyawan->users->foto_profiles->path,
                         'ext' => $karyawan->users->foto_profiles->ext,
                         'size' => $karyawan->users->foto_profiles->size,
                     ] : null,

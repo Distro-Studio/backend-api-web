@@ -43,7 +43,7 @@ class MasterVerificationController extends Controller
             $modulVerifikasiList = ModulVerifikasi::all();
 
             // Iterasi setiap modul dan ordernya
-            $baseUrl = env('STORAGE_SERVER_DOMAIN');
+            $baseUrl = config('storage_server.public_url');
             $result = $modulVerifikasiList->flatMap(function ($modul) use ($karyawan_diverifikasi, $baseUrl) {
                 $data = [];
                 for ($order = 1; $order <= $modul->max_order; $order++) {
@@ -131,7 +131,7 @@ class MasterVerificationController extends Controller
                 return response()->json(new WithoutDataResource(Response::HTTP_NOT_FOUND, 'Tidak ada data verifikator yang ditemukan.'), Response::HTTP_NOT_FOUND);
             }
 
-            $baseUrl = env('STORAGE_SERVER_DOMAIN');
+            $baseUrl = config('storage_server.public_url');
             $formattedUsers = $verifications->map(function ($verification) use ($baseUrl) {
                 $user = $verification->users;
                 return [
@@ -402,7 +402,7 @@ class MasterVerificationController extends Controller
         return $collection->transform(function ($verification) {
             $userIds = $verification->user_diverifikasi;
             $diverifiedUsers = User::whereIn('id', $userIds)->get();
-            $baseUrl = env('STORAGE_SERVER_DOMAIN');
+            $baseUrl = config('storage_server.public_url');
             $formattedDiverifiedUsers = $diverifiedUsers->map(function ($user) use ($baseUrl) {
                 return [
                     'id' => $user->id,
@@ -427,7 +427,7 @@ class MasterVerificationController extends Controller
                 ];
             });
 
-            $baseUrl = env('STORAGE_SERVER_DOMAIN');
+            $baseUrl = config('storage_server.public_url');
 
             return [
                 'id' => $verification->id,

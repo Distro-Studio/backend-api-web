@@ -44,6 +44,11 @@ class Lembur extends Model
      *
      * @return \Illuminate\Database\Eloquent\Relations\BelongsTo
      */
+    public function presensis(): BelongsTo
+    {
+        return $this->belongsTo(Presensi::class, 'presensi_id', 'id');
+    }
+
     public function status_lemburs(): BelongsTo
     {
         return $this->belongsTo(StatusLembur::class, 'status_lembur_id', 'id');

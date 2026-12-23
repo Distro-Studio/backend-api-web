@@ -19,9 +19,9 @@ class StorageServerHelper
 	private static function initDomain()
 	{
 		if (self::$storageDomain === null) {
-			self::$storageDomain = "https://192.168.0.20/RskiSistem24/file-storage/public";
-			self::$storageUsername = "userwebrski";
-			self::$storagePassword = "12345678";
+			self::$storageDomain = config('storage_server.url');
+			self::$storageUsername = config('storage_server.username');
+			self::$storagePassword = config('storage_server.password');
 		}
 	}
 
@@ -41,7 +41,6 @@ class StorageServerHelper
 		]);
 
 		$logininfo = $response->json();
-		Log::info($logininfo);
 
 		if ($response->failed() || !isset($logininfo['data']['token'])) {
 			Log::error('Failed to login to storage server', [

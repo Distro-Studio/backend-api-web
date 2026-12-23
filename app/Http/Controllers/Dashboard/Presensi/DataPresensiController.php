@@ -396,7 +396,7 @@ class DataPresensiController extends Controller
         $fotoMasukBerkas = Berkas::where('id', $presensiHariIni->foto_masuk)->first();
         $fotoKeluarBerkas = Berkas::where('id', $presensiHariIni->foto_keluar)->first();
 
-        $baseUrl = env('STORAGE_SERVER_DOMAIN'); // Ganti dengan URL domain Anda
+        $baseUrl = config('storage_server.public_url'); // Ganti dengan URL domain Anda
 
         $fotoMasukExt = $fotoMasukBerkas ? StorageServerHelper::getExtensionFromMimeType($fotoMasukBerkas->ext) : null;
         $fotoMasukUrl = $fotoMasukBerkas ? $baseUrl.$fotoMasukBerkas->path : null;
@@ -424,7 +424,7 @@ class DataPresensiController extends Controller
             $jadwalNonShift = NonShift::where('nama', $hariNamaIndonesia)->first();
         }
 
-        $baseUrl = env('STORAGE_SERVER_DOMAIN');
+        $baseUrl = config('storage_server.public_url');
 
         return response()->json([
             'status' => Response::HTTP_OK,
@@ -577,11 +577,24 @@ class DataPresensiController extends Controller
         $file = $request->validated();
 
         try {
-            Excel::import(new PresensiImportNew, $file['presensi_file']);
+            $import = new PresensiImportNew;
+            Excel::import($import, $file['presensi_file']);
         } catch (\Exception $e) {
             return response()->json(new WithoutDataResource(Response::HTTP_NOT_ACCEPTABLE, 'Maaf sepertinya terjadi kesalahan. Pesan: '.$e->getMessage()), Response::HTTP_NOT_ACCEPTABLE);
         }
 
-        return response()->json(new WithoutDataResource(Response::HTTP_OK, 'Data presensi karyawan berhasil di import kedalam tabel.'), Response::HTTP_OK);
+        $jumlahGagal = count($import->gagal);
+        $status = $import->berhasil > 0 ? Response::HTTP_OK : Response::HTTP_NOT_ACCEPTABLE;
+        $message = match (true) {
+            $import->berhasil === 0 && $jumlahGagal === 0 => 'File tidak berisi data presensi.',
+            $jumlahGagal === 0 => "{$import->berhasil} presensi karyawan berhasil diimport.",
+            default => "{$import->berhasil} presensi berhasil diimport, {$jumlahGagal} scan gagal. Baris {$import->gagal[0]['baris']}: {$import->gagal[0]['alasan']}",
+        };
+
+        return response()->json([
+            'status' => $status,
+            'message' => $message,
+            'data' => ['berhasil' => $import->berhasil, 'gagal' => $import->gagal],
+        ], $status);
     }
 }

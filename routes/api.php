@@ -51,6 +51,7 @@ use App\Http\Controllers\Dashboard\Perusahaan\AboutHospitalController;
 use App\Http\Controllers\Dashboard\Perusahaan\DiklatController;
 use App\Http\Controllers\Dashboard\Perusahaan\JenisPenilaianController;
 use App\Http\Controllers\Dashboard\Perusahaan\MasaDiklatController;
+use App\Http\Controllers\Dashboard\Perusahaan\PresensiDiklatController;
 use App\Http\Controllers\Dashboard\Perusahaan\PenilaianController;
 use App\Http\Controllers\Dashboard\Presensi\AnulirPresensiController;
 use App\Http\Controllers\Dashboard\Presensi\DataPresensiController;
@@ -322,6 +323,10 @@ Route::middleware(['auth:sanctum'])->group(function () {
             Route::post('/diklat/{diklatId}/verifikasi-diklat-eksternal-step-2', [DiklatController::class, 'verifikasiDiklatExternal_t2']);
             Route::post('/diklat/{diklatId}/verifikasi-diklat-eksternal-step-3', [DiklatController::class, 'verifikasiDiklatExternal_t3']);
 
+            Route::get('/diklat/{diklatId}/presensi', [PresensiDiklatController::class, 'rekap']);
+            Route::post('/diklat/{diklatId}/presensi', [PresensiDiklatController::class, 'koreksi']);
+            Route::get('/diklat/{diklatId}/presensi/qr', [PresensiDiklatController::class, 'qr']);
+
             // ! Masa Diklat ===========>
             Route::post('/get-masa-diklat', [MasaDiklatController::class, 'index']);
             Route::post('/export-masa-diklat', [MasaDiklatController::class, 'exportMasaDiklat']);
@@ -337,6 +342,7 @@ Route::middleware(['auth:sanctum'])->group(function () {
 
             // ! Penilaian ===========>
             Route::get('/get-user-dinilai', [PenilaianController::class, 'getUserDinilai']);
+            Route::get('/penilaian/rekap-presensi/{userId}', [PenilaianController::class, 'rekapPresensi']);
             Route::get('/get-user-penilai', [PenilaianController::class, 'getUserPenilai']);
             Route::post('/get-user-belum-dinilai', [PenilaianController::class, 'getKaryawanBelumDinilai']);
             Route::post('/get-data-penilaian', [PenilaianController::class, 'index']);

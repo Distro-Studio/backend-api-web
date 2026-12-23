@@ -219,7 +219,7 @@ class PelaporanController extends Controller
             return response()->json(new WithoutDataResource(Response::HTTP_NOT_FOUND, 'Data pelaporan tidak ditemukan.'), Response::HTTP_NOT_FOUND);
         }
 
-        $baseUrl = "https://192.168.0.20/RskiSistem24/file-storage/public"; // Ganti dengan URL server Anda
+        $baseUrl = config('storage_server.public_url'); // Ganti dengan URL server Anda
 
         // Format data untuk output
         $formattedData = $dataPelaporan->map(function ($pelaporan) use ($baseUrl) {

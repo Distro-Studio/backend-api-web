@@ -2,737 +2,434 @@
 
 namespace App\Imports\Presensi;
 
-use Carbon\Carbon;
 use App\Models\Cuti;
-use App\Models\Shift;
-use App\Models\Jadwal;
-use App\Models\Presensi;
-use App\Models\RiwayatIzin;
 use App\Models\DataKaryawan;
-use App\Models\LokasiKantor;
+use App\Models\HariLibur;
+use App\Models\Jadwal;
 use App\Models\KategoriPresensi;
+use App\Models\Lembur;
+use App\Models\LokasiKantor;
+use App\Models\NonShift;
+use App\Models\Presensi;
+use App\Models\RewardbulanLalu;
+use App\Models\RiwayatIzin;
+use Carbon\Carbon;
+use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
-use Maatwebsite\Excel\Concerns\ToModel;
 use Maatwebsite\Excel\Concerns\Importable;
+use Maatwebsite\Excel\Concerns\ToCollection;
 use Maatwebsite\Excel\Concerns\WithHeadingRow;
-use Maatwebsite\Excel\Concerns\WithValidation;
-use Maatwebsite\Excel\Concerns\RemembersRowNumber;
+use PhpOffice\PhpSpreadsheet\Shared\Date as ExcelDate;
 
-class PresensiImportNew implements ToModel, WithHeadingRow, WithValidation
+/**
+ * Menerima dua bentuk file:
+ * - ekspor mesin absensi: tanggal, jam, pin (satu baris per scan)
+ * - template aplikasi: nik, tanggal_masuk, jam_masuk, jam_keluar (satu baris per hari kerja)
+ *
+ * Baris yang salah dicatat di $gagal, baris lain tetap disimpan. Mengimpor file yang
+ * sama berulang kali menghasilkan data yang sama.
+ */
+class PresensiImportNew implements ToCollection, WithHeadingRow
 {
-    use Importable, RemembersRowNumber;
+    use Importable;
 
-    private $DataKaryawan;
-    private $KategoriPresensi;
-    private $lokasiKantor;
+    /** Scan lebih jauh dari ini terhadap jam kerja tidak dianggap milik jam kerja tersebut. */
+    private const TOLERANSI_DETIK = 6 * 3600;
+
+    private const HARI = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
+
+    public int $berhasil = 0;
+
+    /** @var array<int, array{baris: int, pin: string, alasan: string}> */
+    public array $gagal = [];
+
+    private Collection $karyawan;
+
+    private Collection $kategori;
+
+    private Collection $nonShifts;
+
+    private Collection $hariLibur;
+
+    private ?LokasiKantor $lokasi;
 
     public function __construct()
     {
-        $this->DataKaryawan = DataKaryawan::select('id', 'nik', 'user_id')->get();
-        $this->KategoriPresensi = KategoriPresensi::select('id', 'label')->get();
-        $this->lokasiKantor = LokasiKantor::select('lat', 'long')->first();
+        $this->karyawan = DataKaryawan::with('unit_kerjas')->get(['id', 'nik', 'user_id', 'unit_kerja_id']);
+        $this->kategori = KategoriPresensi::pluck('id', 'label');
+        $this->nonShifts = NonShift::all()->keyBy('nama');
+        $this->hariLibur = HariLibur::pluck('tanggal')->map(fn ($tanggal) => substr($tanggal, 0, 10))->flip();
+        $this->lokasi = LokasiKantor::first();
     }
 
-    public function rules(): array
+    public function collection(Collection $rows)
     {
-        return [
-            'tanggal' => 'required|date_format:d-m-Y',
-            'jam'     => 'required|date_format:H:i:s',
-            'pin'     => 'required',
-        ];
-    }
+        $scanPerKaryawan = [];
 
-    public function customValidationMessages()
-    {
-        return [
-            'tanggal.required'    => 'Tanggal presensi tidak diperbolehkan kosong.',
-            'tanggal.date_format' => 'Format tanggal presensi harus d-m-Y.',
-            'jam.required'        => 'Jam presensi tidak diperbolehkan kosong.',
-            'jam.date_format'     => 'Format jam presensi harus H:i:s.',
-            'pin.required'        => 'PIN karyawan tidak diperbolehkan kosong.',
-        ];
-    }
+        foreach ($rows as $index => $row) {
+            if ($row->filter(fn ($nilai) => trim((string) $nilai) !== '')->isEmpty()) {
+                continue;
+            }
 
-    public function model(array $row)
-    {
-        $this->logImportInfo(
-            'Mulai proses row import presensi.',
-            $this->buildLogContext($row)
-        );
+            $baris = $index + 2; // baris 1 adalah judul kolom
+            $pin = trim((string) ($row['pin'] ?? $row['nik'] ?? ''));
 
-        try {
-            // Tahap 1. Ambil payload dasar dari row excel
-            $payload = $this->extractRowPayload($row);
-            $this->logImportInfo(
-                'Payload row berhasil diekstrak.',
-                $this->buildLogContext($row, ['payload' => $payload])
-            );
-
-            // Tahap 2. Cari karyawan berdasarkan PIN
-            $dataKaryawan = $this->resolveDataKaryawan($payload['pin']);
-            $this->logImportInfo(
-                'Data karyawan ditemukan.',
-                $this->buildLogContext($row, [
-                    'data_karyawan_id' => $dataKaryawan->id,
-                    'user_id' => $dataKaryawan->user_id,
-                    'nik' => $dataKaryawan->nik,
-                ])
-            );
-
-            // Tahap 3. Parsing tanggal dan jam scan
-            $tanggalScan = $this->parseTanggal($payload['tanggal']);
-            $jamScan = $this->parseJam($payload['jam']);
-            $scanDateTime = $this->combineTanggalDanJam($tanggalScan, $jamScan);
-
-            // Tahap 4. Cari jadwal dan shift berdasarkan tanggal scan
-            $jadwal = $this->findJadwalByTanggal($dataKaryawan, $tanggalScan);
-            $shift = $this->findShiftByJadwal($jadwal);
-            $this->logImportInfo(
-                'Jadwal dan shift ditemukan.',
-                $this->buildLogContext($row, [
-                    'jadwal_id' => $jadwal->id,
-                    'shift_id' => $shift->id,
-                    'shift_nama' => $shift->nama ?? null,
-                    'jam_from' => $shift->jam_from,
-                    'jam_to' => $shift->jam_to,
-                ])
-            );
-
-            // Tahap 5. Bentuk window shift untuk klasifikasi scan
-            $shiftWindow = $this->buildShiftWindow($tanggalScan, $shift);
-
-            // Tahap 6. Cari presensi existing pada tanggal yang sama
-            $existingPresensi = $this->findExistingPresensi($dataKaryawan, $tanggalScan);
-            $this->logImportInfo(
-                'Presensi existing berhasil dicek.',
-                $this->buildLogContext($row, [
-                    'existing_presensi_id' => $existingPresensi?->id,
-                    'existing_jam_masuk' => $existingPresensi?->jam_masuk,
-                    'existing_jam_keluar' => $existingPresensi?->jam_keluar,
-                ])
-            );
-
-            // Tahap 7. Terapkan scan ke presensi existing
-            $scanResult = $this->applyScanToPresensi($existingPresensi, $scanDateTime, $shiftWindow);
-            $this->logImportInfo(
-                'Scan berhasil dipetakan ke presensi.',
-                $this->buildLogContext($row, [
-                    'scan_datetime' => $scanDateTime->format('Y-m-d H:i:s'),
-                    'hasil_jam_masuk' => $scanResult['jam_masuk']?->format('Y-m-d H:i:s'),
-                    'hasil_jam_keluar' => $scanResult['jam_keluar']?->format('Y-m-d H:i:s'),
-                    'durasi' => $scanResult['durasi'],
-                ])
-            );
-
-            // Tahap 8. Bentuk payload presensi final
-            $presensiPayload = $this->buildPresensiPayload(
-                $dataKaryawan,
-                $jadwal,
-                $shift,
-                $scanResult
-            );
-
-            // Tahap 9. Simpan / update presensi
-            $presensi = $this->persistPresensi($existingPresensi, $presensiPayload);
-            $this->logImportInfo(
-                'Presensi berhasil disimpan.',
-                $this->buildLogContext($row, [
-                    'presensi_id' => $presensi->id,
-                    'jam_masuk' => $presensi->jam_masuk,
-                    'jam_keluar' => $presensi->jam_keluar,
-                    'kategori_presensi_id' => $presensi->kategori_presensi_id,
-                    'durasi' => $presensi->durasi,
-                ])
-            );
-
-            // Tahap 10. Sinkron reward bila data sudah lengkap
-            $this->syncRewardStatus($dataKaryawan, $shift, $presensi);
-            $this->logImportInfo(
-                'Sinkron reward selesai.',
-                $this->buildLogContext($row, [
-                    'presensi_id' => $presensi->id,
-                    'data_karyawan_id' => $dataKaryawan->id,
-                ])
-            );
-
-            return $presensi;
-        } catch (\Throwable $e) {
-            $this->logImportError(
-                'Gagal memproses row import presensi.',
-                $this->buildLogContext($row, [
-                    'error_message' => $e->getMessage(),
-                    'file' => $e->getFile(),
-                    'line' => $e->getLine(),
-                ])
-            );
-
-            throw $e;
-        }
-    }
-
-    /**
-     * =========================
-     * TAHAP 1
-     * =========================
-     */
-    private function extractRowPayload(array $row): array
-    {
-        return [
-            'tanggal' => trim((string) ($row['tanggal'] ?? '')),
-            'jam'     => trim((string) ($row['jam'] ?? '')),
-            'pin'     => trim((string) ($row['pin'] ?? '')),
-        ];
-    }
-
-    /**
-     * =========================
-     * TAHAP 2
-     * =========================
-     */
-    private function resolveDataKaryawan(string $pin): DataKaryawan
-    {
-        $dataKaryawan = $this->findDataKaryawanByNik($pin);
-
-        if (!$dataKaryawan) {
-            throw new \Exception("Karyawan dengan PIN / NIK '{$pin}' tidak ditemukan.");
+            try {
+                $karyawan = $this->cariKaryawan($pin);
+                foreach ($this->bacaScan($row) as $scan) {
+                    $scanPerKaryawan[$karyawan->id][] = $scan + ['baris' => $baris, 'pin' => $pin];
+                }
+            } catch (\InvalidArgumentException $e) {
+                $this->catatGagal($baris, $pin, $e->getMessage());
+            }
         }
 
-        return $dataKaryawan;
+        foreach ($scanPerKaryawan as $dataKaryawanId => $scans) {
+            $karyawan = $this->karyawan->firstWhere('id', $dataKaryawanId);
+            try {
+                DB::transaction(fn () => $this->prosesKaryawan($karyawan, collect($scans)->sortBy('waktu')->values()));
+            } catch (\Throwable $e) {
+                Log::channel('import_presensi')->error("Gagal memproses karyawan ID {$dataKaryawanId}: {$e->getMessage()}", ['file' => $e->getFile(), 'line' => $e->getLine()]);
+                foreach (collect($scans)->unique('baris') as $scan) {
+                    $this->catatGagal($scan['baris'], $scan['pin'], 'Terjadi kesalahan sistem saat menyimpan data karyawan ini.');
+                }
+            }
+        }
+
+        usort($this->gagal, fn ($a, $b) => $a['baris'] <=> $b['baris']);
     }
 
-    /**
-     * =========================
-     * TAHAP 3
-     * =========================
-     */
-    private function parseTanggal(string $tanggal): Carbon
+    /* ============================ Membaca file ============================ */
+
+    /** @return array<int, array{waktu: Carbon, jenis: ?string}> jenis null berarti ditentukan dari jam kerja */
+    private function bacaScan(Collection $row): array
     {
-        return Carbon::createFromFormat('d-m-Y', $tanggal);
+        if (! $row->has('jam_masuk')) {
+            return [['waktu' => $this->gabung($row['tanggal'] ?? null, $row['jam'] ?? null), 'jenis' => null]];
+        }
+
+        $masuk = $this->gabung($row['tanggal_masuk'] ?? $row['tanggal'] ?? null, $row['jam_masuk']);
+        $scans = [['waktu' => $masuk, 'jenis' => 'masuk']];
+
+        if (trim((string) ($row['jam_keluar'] ?? '')) !== '') {
+            $keluar = $this->gabung($row['tanggal_masuk'] ?? $row['tanggal'] ?? null, $row['jam_keluar']);
+            $scans[] = ['waktu' => $keluar->lte($masuk) ? $keluar->addDay() : $keluar, 'jenis' => 'keluar', 'masuk' => $masuk];
+        }
+
+        return $scans;
     }
 
-    private function parseJam(string $jam): Carbon
-    {
-        return Carbon::createFromFormat('H:i:s', $jam);
-    }
-
-    private function combineTanggalDanJam(Carbon $tanggal, Carbon $jam): Carbon
+    private function gabung($tanggal, $jam): Carbon
     {
         return Carbon::parse(
-            $tanggal->format('Y-m-d') . ' ' . $jam->format('H:i:s')
+            $this->baca($tanggal, 'Y-m-d', ['d-m-Y', 'd/m/Y', 'Y-m-d'], 'Tanggal', 'dd-mm-yyyy').' '.
+            $this->baca($jam, 'H:i:s', ['H:i:s', 'H:i', 'G:i:s', 'G:i'], 'Jam', 'jj:mm:dd')
         );
     }
 
-    /**
-     * =========================
-     * TAHAP 4
-     * =========================
-     */
-    private function findJadwalByTanggal(DataKaryawan $dataKaryawan, Carbon $tanggalScan): Jadwal
+    /** Sel bertipe tanggal atau jam di Excel terbaca sebagai angka. */
+    private function baca($nilai, string $hasil, array $format, string $nama, string $contoh): string
     {
-        $tanggalYmd = $tanggalScan->format('Y-m-d');
-
-        $jadwal = Jadwal::where('user_id', $dataKaryawan->user_id)
-            ->whereDate('tgl_mulai', '<=', $tanggalYmd)
-            ->where(function ($q) use ($tanggalYmd) {
-                $q->whereNull('tgl_selesai')
-                    ->orWhereDate('tgl_selesai', '>=', $tanggalYmd);
-            })
-            ->first();
-
-        if (!$jadwal) {
-            throw new \Exception(
-                "Jadwal untuk PIN / NIK '{$dataKaryawan->nik}' pada tanggal " .
-                    $tanggalScan->format('d-m-Y') .
-                    " tidak ditemukan."
-            );
+        if ($nilai instanceof \DateTimeInterface) {
+            return $nilai->format($hasil);
         }
 
-        return $jadwal;
-    }
-
-    private function findShiftByJadwal(Jadwal $jadwal): Shift
-    {
-        if (empty($jadwal->shift_id)) {
-            throw new \Exception("Shift pada jadwal ID {$jadwal->id} tidak ditemukan.");
+        $nilai = trim((string) $nilai);
+        if ($nilai === '') {
+            throw new \InvalidArgumentException("{$nama} kosong.");
         }
-
-        $shift = Shift::find($jadwal->shift_id);
-
-        if (!$shift) {
-            throw new \Exception("Shift untuk jadwal ID {$jadwal->id} tidak ditemukan.");
+        if (is_numeric($nilai)) {
+            return ExcelDate::excelToDateTimeObject((float) $nilai)->format($hasil);
         }
-
-        return $shift;
-    }
-
-    /**
-     * =========================
-     * TAHAP 5
-     * =========================
-     */
-    private function buildShiftWindow(Carbon $tanggalScan, Shift $shift): array
-    {
-        $shiftStart = Carbon::parse(
-            $tanggalScan->format('Y-m-d') . ' ' . $shift->jam_from
-        );
-
-        $shiftEnd = Carbon::parse(
-            $tanggalScan->format('Y-m-d') . ' ' . $shift->jam_to
-        );
-
-        // Antisipasi shift lintas hari
-        if ($shiftEnd->lessThanOrEqualTo($shiftStart)) {
-            $shiftEnd->addDay();
-        }
-
-        $midpoint = $shiftStart->copy()->addSeconds(
-            intdiv($shiftStart->diffInSeconds($shiftEnd), 2)
-        );
-
-        return [
-            'shift_start' => $shiftStart,
-            'shift_end'   => $shiftEnd,
-            'midpoint'    => $midpoint,
-        ];
-    }
-
-    /**
-     * =========================
-     * TAHAP 6
-     * =========================
-     */
-    private function findExistingPresensi(DataKaryawan $dataKaryawan, Carbon $tanggalScan): ?Presensi
-    {
-        return Presensi::where('user_id', $dataKaryawan->user_id)
-            ->whereDate('jam_masuk', $tanggalScan->format('Y-m-d'))
-            ->first();
-    }
-
-    /**
-     * =========================
-     * TAHAP 7
-     * =========================
-     */
-    private function applyScanToPresensi(?Presensi $existingPresensi, Carbon $scanDateTime, array $shiftWindow): array
-    {
-        $jamMasuk = null;
-        $jamKeluar = null;
-
-        if ($existingPresensi) {
-            $jamMasuk = $existingPresensi->jam_masuk
-                ? Carbon::parse($existingPresensi->jam_masuk)
-                : null;
-
-            $jamKeluar = $existingPresensi->jam_keluar
-                ? Carbon::parse($existingPresensi->jam_keluar)
-                : null;
-        }
-
-        // Scan pertama di hari itu dianggap jam masuk
-        if (!$jamMasuk) {
-            $jamMasuk = $scanDateTime->copy();
-
-            $this->logImportInfo(
-                'Scan pertama ditetapkan sebagai jam masuk.',
-                [
-                    'row_number' => $this->getRowNumber(),
-                    'scan_datetime' => $scanDateTime->format('Y-m-d H:i:s'),
-                ]
-            );
-
-            return $this->buildScanResult($jamMasuk, $jamKeluar);
-        }
-
-        $scanType = $this->determineScanType($scanDateTime, $shiftWindow);
-
-        // Kandidat scan masuk: ambil yang paling awal
-        if ($scanType === 'masuk') {
-            if ($scanDateTime->lt($jamMasuk)) {
-                $this->logImportWarning(
-                    'Ditemukan scan masuk lebih awal, jam masuk diperbarui.',
-                    [
-                        'row_number' => $this->getRowNumber(),
-                        'old_jam_masuk' => $jamMasuk->format('Y-m-d H:i:s'),
-                        'new_jam_masuk' => $scanDateTime->format('Y-m-d H:i:s'),
-                    ]
-                );
-
-                $jamMasuk = $scanDateTime->copy();
-            } else {
-                $this->logImportWarning(
-                    'Scan masuk dobel terdeteksi, scan diabaikan agar tidak merugikan karyawan.',
-                    [
-                        'row_number' => $this->getRowNumber(),
-                        'existing_jam_masuk' => $jamMasuk->format('Y-m-d H:i:s'),
-                        'ignored_scan' => $scanDateTime->format('Y-m-d H:i:s'),
-                    ]
-                );
+        foreach ($format as $f) {
+            if (Carbon::hasFormat($nilai, $f)) {
+                return Carbon::createFromFormat("!{$f}", $nilai)->format($hasil);
             }
-
-            return $this->buildScanResult($jamMasuk, $jamKeluar);
         }
 
-        // Kandidat scan keluar: ambil yang paling akhir dan harus lebih besar dari jam masuk
-        if ($this->shouldUpdateCheckOut($scanDateTime, $jamMasuk, $jamKeluar)) {
-            $oldJamKeluar = $jamKeluar?->format('Y-m-d H:i:s');
+        throw new \InvalidArgumentException("{$nama} '{$nilai}' tidak valid. Gunakan format {$contoh}.");
+    }
 
-            $jamKeluar = $scanDateTime->copy();
+    private function cariKaryawan(string $nik): DataKaryawan
+    {
+        if (! ctype_digit($nik)) {
+            throw new \InvalidArgumentException($nik === '' ? 'PIN / NIK kosong.' : "PIN / NIK '{$nik}' harus berupa angka.");
+        }
 
-            $this->logImportInfo(
-                'Jam keluar diperbarui dari scan terbaru.',
-                [
-                    'row_number' => $this->getRowNumber(),
-                    'old_jam_keluar' => $oldJamKeluar,
-                    'new_jam_keluar' => $jamKeluar->format('Y-m-d H:i:s'),
-                ]
-            );
+        if (strlen($nik) >= 2 && strlen($nik) <= 4) {
+            $akhiran = str_pad($nik, 4, '0', STR_PAD_LEFT);
+            $cocok = $this->karyawan->filter(fn ($k) => strlen((string) $k->nik) >= 4 && str_ends_with((string) $k->nik, $akhiran));
+        } elseif (strlen($nik) === 8) {
+            $cocok = $this->karyawan->where('nik', $nik);
         } else {
-            $this->logImportWarning(
-                'Scan keluar tidak dipakai karena tidak valid.',
-                [
-                    'row_number' => $this->getRowNumber(),
-                    'jam_masuk' => $jamMasuk->format('Y-m-d H:i:s'),
-                    'jam_keluar_existing' => $jamKeluar?->format('Y-m-d H:i:s'),
-                    'ignored_scan' => $scanDateTime->format('Y-m-d H:i:s'),
-                ]
-            );
+            throw new \InvalidArgumentException("PIN / NIK '{$nik}' tidak valid. Gunakan 2-4 digit terakhir atau 8 digit penuh.");
         }
 
-        return $this->buildScanResult($jamMasuk, $jamKeluar);
+        if ($cocok->isEmpty()) {
+            throw new \InvalidArgumentException("Karyawan dengan PIN / NIK '{$nik}' tidak ditemukan.");
+        }
+        if ($cocok->count() > 1) {
+            throw new \InvalidArgumentException("Lebih dari satu karyawan memiliki NIK berakhiran '{$nik}'. Gunakan NIK 8 digit.");
+        }
+
+        return $cocok->first();
     }
 
-    private function determineScanType(Carbon $scanDateTime, array $shiftWindow): string
+    private function catatGagal(int $baris, string $pin, string $alasan): void
     {
-        return $scanDateTime->lessThanOrEqualTo($shiftWindow['midpoint'])
-            ? 'masuk'
-            : 'keluar';
+        $this->gagal[] = ['baris' => $baris, 'pin' => $pin, 'alasan' => $alasan];
+        Log::channel('import_presensi')->warning("Baris {$baris} (PIN {$pin}): {$alasan}");
     }
 
-    private function shouldUpdateCheckOut(Carbon $scanDateTime, Carbon $jamMasuk, ?Carbon $jamKeluar): bool
+    /* ============================ Mencocokkan ke jam kerja ============================ */
+
+    private function prosesKaryawan(DataKaryawan $karyawan, Collection $scans): void
     {
-        if ($scanDateTime->lessThanOrEqualTo($jamMasuk)) {
-            return false;
+        $jamKerja = $this->jamKerja($karyawan, $scans->first()['waktu'], $scans->last()['waktu']);
+        $perJamKerja = [];
+
+        foreach ($scans as $scan) {
+            // Jam pulang dari template mengikuti jam kerja dari jam masuknya
+            $terdekat = $this->terdekat($jamKerja, $scan['masuk'] ?? $scan['waktu']);
+            if ($terdekat === null) {
+                $this->catatGagal($scan['baris'], $scan['pin'], 'Tidak ada jadwal, jam kerja, atau lembur di sekitar '.$scan['waktu']->format('d-m-Y H:i:s').'.');
+
+                continue;
+            }
+            $perJamKerja[$terdekat][] = $scan;
         }
 
-        if (is_null($jamKeluar)) {
-            return true;
+        $bulan = [];
+        foreach ($perJamKerja as $i => $kelompok) {
+            if ($this->simpan($karyawan, $jamKerja[$i], collect($kelompok))) {
+                $bulan[$jamKerja[$i]['mulai']->format('Y-m')] = max($bulan[$jamKerja[$i]['mulai']->format('Y-m')] ?? '', $jamKerja[$i]['mulai']->format('Y-m-d'));
+            }
         }
 
-        return $scanDateTime->gt($jamKeluar);
+        foreach ($bulan as $tanggalTerakhir) {
+            $this->perbaruiReward($karyawan, Carbon::parse($tanggalTerakhir));
+        }
     }
 
-    private function buildScanResult(Carbon $jamMasuk, ?Carbon $jamKeluar): array
+    /** @return array<int, array{jenis: string, mulai: Carbon, selesai: Carbon, jadwal_id: ?int, lembur: ?Lembur}> */
+    private function jamKerja(DataKaryawan $karyawan, Carbon $dari, Carbon $sampai): array
     {
-        $durasi = null;
+        $dari = $dari->copy()->subDay()->startOfDay();
+        $sampai = $sampai->copy()->addDay()->startOfDay();
+        $hasil = [];
 
-        if ($jamKeluar && $jamKeluar->gt($jamMasuk)) {
-            $durasi = $jamMasuk->diffInSeconds($jamKeluar);
-        }
-
-        return [
-            'jam_masuk'  => $jamMasuk,
-            'jam_keluar' => $jamKeluar,
-            'durasi'     => $durasi,
-        ];
-    }
-
-    /**
-     * =========================
-     * TAHAP 8
-     * =========================
-     */
-    private function buildPresensiPayload(
-        DataKaryawan $dataKaryawan,
-        Jadwal $jadwal,
-        Shift $shift,
-        array $scanResult
-    ): array {
-        $jamMasuk = $scanResult['jam_masuk'];
-        $jamKeluar = $scanResult['jam_keluar'];
-        $durasi = $scanResult['durasi'];
-
-        $jamMasukTime = Carbon::createFromFormat('H:i:s', $jamMasuk->format('H:i:s'));
-        $kategoriPresensiId = $this->getKategoriPresensiIdByShift($shift, $jamMasukTime);
-
-        return [
-            'user_id'              => $dataKaryawan->user_id,
-            'data_karyawan_id'     => $dataKaryawan->id,
-            'jadwal_id'            => $jadwal->id,
-            'jam_masuk'            => $jamMasuk->format('Y-m-d H:i:s'),
-            'jam_keluar'           => $jamKeluar ? $jamKeluar->format('Y-m-d H:i:s') : null,
-            'durasi'               => $durasi,
-            'lat'                  => $this->lokasiKantor->lat ?? null,
-            'long'                 => $this->lokasiKantor->long ?? null,
-            'latkeluar'            => $jamKeluar ? ($this->lokasiKantor->lat ?? null) : null,
-            'longkeluar'           => $jamKeluar ? ($this->lokasiKantor->long ?? null) : null,
-            'kategori_presensi_id' => $kategoriPresensiId,
-        ];
-    }
-
-    /**
-     * =========================
-     * TAHAP 9
-     * =========================
-     */
-    private function persistPresensi(?Presensi $existingPresensi, array $presensiPayload): Presensi
-    {
-        if ($existingPresensi) {
-            $existingPresensi->update($presensiPayload);
-            return $existingPresensi->fresh();
-        }
-
-        return Presensi::create($presensiPayload);
-    }
-
-    /**
-     * =========================
-     * TAHAP 10
-     * =========================
-     */
-    private function syncRewardStatus(DataKaryawan $dataKaryawan, Shift $shift, Presensi $presensi): void
-    {
-        if (empty($presensi->jam_masuk) || empty($presensi->jam_keluar)) {
-            return;
-        }
-
-        $jamMasukFull = Carbon::parse($presensi->jam_masuk);
-        $jamKeluarFull = Carbon::parse($presensi->jam_keluar);
-        $jamKeluarTime = Carbon::createFromFormat('H:i:s', $jamKeluarFull->format('H:i:s'));
-
-        $statusReward = $this->hitungStatusRewardPresensi(
-            $dataKaryawan,
-            $jamMasukFull,
-            $jamKeluarFull,
-            (int) $presensi->kategori_presensi_id,
-            $shift,
-            $jamKeluarTime
-        );
-
-        $dataKaryawan->update([
-            'status_reward_presensi' => $statusReward,
-        ]);
-    }
-
-    /**
-     * =========================
-     * HELPER LAMA
-     * =========================
-     */
-    private function hitungStatusRewardPresensi(
-        DataKaryawan $dataKaryawan,
-        Carbon $jamMasukFull,
-        Carbon $jamKeluarFull,
-        int $kategoriPresensiId,
-        ?Shift $shift,
-        Carbon $jamKeluarTime
-    ): bool {
-        $kategoriTepat = $this->KategoriPresensi->firstWhere('label', 'Tepat Waktu');
-        $kategoriTerlambat = $this->KategoriPresensi->firstWhere('label', 'Terlambat');
-
-        if ($this->cekSebulanIzin($dataKaryawan->user_id, $jamMasukFull, $jamKeluarFull)) {
-            return false;
-        }
-
-        if ($this->cekSebulanCuti($dataKaryawan->user_id, $jamMasukFull, $jamKeluarFull)) {
-            return false;
-        }
-
-        if ($kategoriTerlambat && $kategoriPresensiId === $kategoriTerlambat->id) {
-            return false;
-        }
-
-        if ($shift && $this->presensiMendahului($shift->jam_to, $jamKeluarTime)) {
-            return false;
-        }
-
-        if ($kategoriTepat && $kategoriPresensiId === $kategoriTepat->id) {
-            return $this->cekSebulanPresensi(
-                $dataKaryawan->id,
-                $jamMasukFull,
-                $jamKeluarFull
-            );
-        }
-
-        return false;
-    }
-
-    private function getKategoriPresensiIdByShift(Shift $shift, Carbon $jamMasuk)
-    {
-        $jamFrom = Carbon::parse($shift->jam_from);
-        $label = $jamMasuk->greaterThan($jamFrom) ? 'Terlambat' : 'Tepat Waktu';
-
-        $kategori = $this->KategoriPresensi->firstWhere('label', $label);
-
-        if (!$kategori) {
-            throw new \Exception("Kategori presensi dengan label '{$label}' tidak ditemukan di tabel kategori_presensis.");
-        }
-
-        return $kategori->id;
-    }
-
-    private function presensiMendahului($jam_to, Carbon $jamKeluar)
-    {
-        $jamTo = Carbon::parse($jam_to);
-        return $jamKeluar->lessThan($jamTo);
-    }
-
-    private function cekSebulanPresensi($data_karyawan_id, $jam_masuk_full, $jam_keluar_full)
-    {
-        $monthMasuk = Carbon::parse($jam_masuk_full, 'Asia/Jakarta')->month;
-        $yearMasuk = Carbon::parse($jam_masuk_full, 'Asia/Jakarta')->year;
-
-        $monthKeluar = Carbon::parse($jam_keluar_full, 'Asia/Jakarta')->month;
-        $yearKeluar = Carbon::parse($jam_keluar_full, 'Asia/Jakarta')->year;
-
-        if ($monthMasuk !== $monthKeluar || $yearMasuk !== $yearKeluar) {
-            $currentMonth = $monthMasuk;
-            $currentYear = $yearMasuk;
+        if (($karyawan->unit_kerjas->jenis_karyawan ?? null) == 1) {
+            $jadwals = Jadwal::with('shifts')
+                ->where('user_id', $karyawan->user_id)
+                ->whereDate('tgl_mulai', '<=', $sampai->format('Y-m-d'))
+                ->where(fn ($q) => $q->whereNull('tgl_selesai')->orWhereDate('tgl_selesai', '>=', $dari->format('Y-m-d')))
+                ->get()
+                ->filter(fn ($jadwal) => $jadwal->shifts?->jam_from && $jadwal->shifts?->jam_to);
+            foreach ($jadwals as $jadwal) {
+                $hasil[] = $this->rentang('shift', substr($jadwal->tgl_mulai, 0, 10), $jadwal->shifts->jam_from, $jadwal->shifts->jam_to, $jadwal->id);
+            }
         } else {
-            $currentMonth = $monthMasuk;
-            $currentYear = $yearMasuk;
+            for ($tanggal = $dari->copy(); $tanggal->lte($sampai); $tanggal->addDay()) {
+                if ($jam = $this->jamNonShift($tanggal)) {
+                    $hasil[] = $this->rentang('non_shift', $tanggal->format('Y-m-d'), $jam->jam_from, $jam->jam_to);
+                }
+            }
         }
 
-        $jumlahHariBulanIni = Carbon::createFromDate($currentYear, $currentMonth, 1)->daysInMonth;
-
-        $presensi = Presensi::where('data_karyawan_id', $data_karyawan_id)
-            ->whereMonth('jam_masuk', $currentMonth)
-            ->whereYear('jam_masuk', $currentYear)
-            ->where('kategori_presensi_id', 1)
-            ->get();
-
-        return $presensi->count() == $jumlahHariBulanIni;
-    }
-
-    private function cekSebulanCuti($user_id, $jam_masuk_full, $jam_keluar_full)
-    {
-        $monthMasuk = Carbon::parse($jam_masuk_full, 'Asia/Jakarta')->month;
-        $yearMasuk = Carbon::parse($jam_masuk_full, 'Asia/Jakarta')->year;
-
-        $monthKeluar = Carbon::parse($jam_keluar_full)->month;
-        $yearKeluar = Carbon::parse($jam_keluar_full)->year;
-
-        if ($monthMasuk !== $monthKeluar || $yearMasuk !== $yearKeluar) {
-            $currentMonth = $monthMasuk;
-            $currentYear = $yearMasuk;
-        } else {
-            $currentMonth = $monthMasuk;
-            $currentYear = $yearMasuk;
+        $lemburs = Lembur::where('user_id', $karyawan->user_id)->where('tipe_lembur', 'luar_jadwal')->get()
+            ->filter(fn ($lembur) => $lembur->jam_mulai && Carbon::parse($lembur->tgl_pengajuan)->between($dari, $sampai));
+        foreach ($lemburs as $lembur) {
+            $hasil[] = $this->rentang('lembur', Carbon::parse($lembur->tgl_pengajuan)->format('Y-m-d'), $lembur->jam_mulai, $lembur->jam_selesai, null, $lembur);
         }
 
-        $startOfMonth = Carbon::createFromDate($currentYear, $currentMonth, 1)->format('Y-m-d');
-        $endOfMonth = Carbon::createFromDate($currentYear, $currentMonth, Carbon::now()->daysInMonth)->format('Y-m-d');
-
-        $cuti = Cuti::where('user_id', $user_id)
-            ->where(function ($query) use ($startOfMonth, $endOfMonth) {
-                $query->whereRaw('STR_TO_DATE(tgl_from, "%d-%m-%Y") BETWEEN ? AND ?', [$startOfMonth, $endOfMonth])
-                    ->orWhereRaw('STR_TO_DATE(tgl_to, "%d-%m-%Y") BETWEEN ? AND ?', [$startOfMonth, $endOfMonth]);
-            })
-            ->where('status_cuti_id', 4)
-            ->whereHas('tipe_cutis', function ($query) {
-                $query->where('cuti_administratif', 0);
-            })
-            ->exists();
-
-        return $cuti;
+        return $hasil;
     }
 
-    private function cekSebulanIzin($user_id, $jam_masuk_full, $jam_keluar_full)
+    private function jamNonShift(Carbon $tanggal): ?NonShift
     {
-        $monthMasuk = Carbon::parse($jam_masuk_full, 'Asia/Jakarta')->month;
-        $yearMasuk = Carbon::parse($jam_masuk_full, 'Asia/Jakarta')->year;
-
-        $monthKeluar = Carbon::parse($jam_keluar_full, 'Asia/Jakarta')->month;
-        $yearKeluar = Carbon::parse($jam_keluar_full, 'Asia/Jakarta')->year;
-
-        if ($monthMasuk !== $monthKeluar || $yearMasuk !== $yearKeluar) {
-            $currentMonth = $monthMasuk;
-            $currentYear = $yearMasuk;
-        } else {
-            $currentMonth = $monthMasuk;
-            $currentYear = $yearMasuk;
-        }
-
-        $izin = RiwayatIzin::where('user_id', $user_id)
-            ->whereMonth('tgl_izin', $currentMonth)
-            ->whereYear('tgl_izin', $currentYear)
-            ->where('status_izin_id', 2)
-            ->exists();
-
-        return $izin;
-    }
-
-    private function findDataKaryawanByNik(string $nikPayload): ?DataKaryawan
-    {
-        $nik = trim((string) $nikPayload);
-
-        if ($nik === '') {
+        if ($tanggal->isSunday() || $this->hariLibur->has($tanggal->format('Y-m-d'))) {
             return null;
         }
+        $jam = $this->nonShifts->get(self::HARI[$tanggal->dayOfWeek]);
 
-        if (!ctype_digit($nik)) {
-            throw new \Exception("Format NIK '{$nik}' harus berupa angka.");
+        return $jam?->jam_from && $jam->jam_to ? $jam : null;
+    }
+
+    private function rentang(string $jenis, string $tanggal, string $dari, string $sampai, ?int $jadwalId = null, ?Lembur $lembur = null): array
+    {
+        $mulai = Carbon::parse("{$tanggal} {$dari}");
+        $selesai = Carbon::parse("{$tanggal} {$sampai}");
+
+        return [
+            'jenis' => $jenis,
+            'mulai' => $mulai,
+            'selesai' => $selesai->lte($mulai) ? $selesai->addDay() : $selesai,
+            'jadwal_id' => $jadwalId,
+            'lembur' => $lembur,
+        ];
+    }
+
+    private function terdekat(array $jamKerja, Carbon $waktu): ?int
+    {
+        $terdekat = null;
+        $jarakTerdekat = self::TOLERANSI_DETIK + 1;
+
+        foreach ($jamKerja as $i => $jam) {
+            $jarak = max(0, $jam['mulai']->timestamp - $waktu->timestamp, $waktu->timestamp - $jam['selesai']->timestamp);
+            if ($jarak < $jarakTerdekat) {
+                [$terdekat, $jarakTerdekat] = [$i, $jarak];
+            }
         }
 
-        if (strlen($nik) === 8) {
-            return $this->DataKaryawan->firstWhere('nik', $nik);
+        return $terdekat;
+    }
+
+    /* ============================ Menyimpan ============================ */
+
+    private function simpan(DataKaryawan $karyawan, array $jam, Collection $scans): bool
+    {
+        $presensi = $this->presensiTersimpan($karyawan, $jam);
+        if ($presensi && $presensi->kategori_presensi_id == $this->kategori['Cuti']) {
+            foreach ($scans as $scan) {
+                $this->catatGagal($scan['baris'], $scan['pin'], 'Karyawan tercatat cuti pada '.$jam['mulai']->format('d-m-Y').'.');
+            }
+
+            return false;
         }
 
-        if (strlen($nik) < 2 || strlen($nik) > 4) {
-            throw new \Exception("Format NIK '{$nik}' tidak valid. Gunakan 2–4 digit terakhir atau 8 digit penuh.");
+        $tengah = $jam['mulai']->copy()->addSeconds(intdiv($jam['selesai']->timestamp - $jam['mulai']->timestamp, 2));
+        $masuk = $scans->filter(fn ($s) => $s['jenis'] === 'masuk' || (! $s['jenis'] && $s['waktu']->lte($tengah)))->pluck('waktu');
+        $keluar = $scans->filter(fn ($s) => $s['jenis'] === 'keluar' || (! $s['jenis'] && $s['waktu']->gt($tengah)))->pluck('waktu');
+
+        if ($presensi) {
+            $masuk->push(Carbon::parse($presensi->jam_masuk));
+            if ($presensi->jam_keluar) {
+                $keluar->push(Carbon::parse($presensi->jam_keluar));
+            }
+        } elseif ($masuk->isEmpty() && $keluar->count() > 1) {
+            $masuk->push($keluar->min()); // datang setelah lewat setengah jam kerja
         }
 
-        $suffix = str_pad($nik, 4, '0', STR_PAD_LEFT);
+        if ($masuk->isEmpty()) {
+            foreach ($scans as $scan) {
+                $this->catatGagal($scan['baris'], $scan['pin'], 'Hanya ada scan pulang untuk '.$jam['mulai']->format('d-m-Y').', scan masuk tidak ditemukan.');
+            }
 
-        $matches = $this->DataKaryawan->filter(function ($karyawan) use ($suffix) {
-            $nikDb = (string) $karyawan->nik;
+            return false;
+        }
 
-            if (strlen($nikDb) < 4) {
+        $jamMasuk = $masuk->min();
+        $jamKeluar = $keluar->max();
+        $jamKeluar = $jamKeluar && $jamKeluar->gt($jamMasuk) ? $jamKeluar : null;
+        $terlambat = $jam['jenis'] !== 'lembur' && $jamMasuk->gt($jam['mulai']);
+
+        $data = [
+            'user_id' => $karyawan->user_id,
+            'data_karyawan_id' => $karyawan->id,
+            'jadwal_id' => $jam['jadwal_id'],
+            'jam_masuk' => $jamMasuk->format('Y-m-d H:i:s'),
+            'jam_keluar' => $jamKeluar?->format('Y-m-d H:i:s'),
+            'durasi' => $jamKeluar ? $jamMasuk->diffInSeconds($jamKeluar) : null,
+            'lat' => $presensi->lat ?? $this->lokasi?->lat,
+            'long' => $presensi->long ?? $this->lokasi?->long,
+            'latkeluar' => $jamKeluar ? ($presensi->latkeluar ?? $this->lokasi?->lat) : null,
+            'longkeluar' => $jamKeluar ? ($presensi->longkeluar ?? $this->lokasi?->long) : null,
+            'kategori_presensi_id' => $this->kategori[$terlambat ? 'Terlambat' : 'Tepat Waktu'],
+            'is_pembatalan_reward' => $jam['jenis'] !== 'lembur' && ($terlambat || ($jamKeluar && $jamKeluar->lt($jam['selesai']))),
+        ];
+
+        $presensi ? $presensi->update($data) : $presensi = Presensi::create($data);
+        $jam['lembur']?->update(['presensi_id' => $presensi->id]);
+        $this->berhasil++;
+
+        return $jam['jenis'] !== 'lembur';
+    }
+
+    private function presensiTersimpan(DataKaryawan $karyawan, array $jam): ?Presensi
+    {
+        if ($jam['jenis'] === 'lembur') {
+            return $jam['lembur']->presensi_id ? Presensi::find($jam['lembur']->presensi_id) : null;
+        }
+
+        $query = Presensi::where('user_id', $karyawan->user_id);
+        if ($jam['jadwal_id'] && $presensi = (clone $query)->where('jadwal_id', $jam['jadwal_id'])->first()) {
+            return $presensi;
+        }
+
+        return $query->whereNull('jadwal_id')
+            ->whereDate('jam_masuk', $jam['mulai']->format('Y-m-d'))
+            ->whereNotIn('id', Lembur::whereNotNull('presensi_id')->select('presensi_id'))
+            ->first();
+    }
+
+    /* ============================ Reward presensi ============================ */
+
+    /** Reward diberikan bila semua hari kerja hingga tanggal terakhir yang diimpor hadir penuh dan tepat waktu. */
+    private function perbaruiReward(DataKaryawan $karyawan, Carbon $sampai): void
+    {
+        $awal = $sampai->copy()->startOfMonth();
+        $berjalan = Carbon::now('Asia/Jakarta')->startOfMonth()->format('Y-m');
+
+        $layak = ! $this->adaIzin($karyawan, $awal)
+            && ! $this->adaCutiNonAdministratif($karyawan, $awal)
+            && $this->semuaHariKerjaTepatWaktu($karyawan, $awal, $sampai);
+
+        if ($awal->format('Y-m') === $berjalan) {
+            DataKaryawan::whereKey($karyawan->id)->update(['status_reward_presensi' => $layak]);
+        } elseif ($awal->copy()->addMonth()->format('Y-m') === $berjalan) {
+            // Bulan yang akan dibayar pada penggajian berikutnya disimpan terpisah
+            RewardbulanLalu::updateOrCreate(['data_karyawan_id' => $karyawan->id], ['status_reward' => $layak]);
+        }
+    }
+
+    private function semuaHariKerjaTepatWaktu(DataKaryawan $karyawan, Carbon $awal, Carbon $sampai): bool
+    {
+        $hadir = Presensi::where('data_karyawan_id', $karyawan->id)
+            ->whereDate('jam_masuk', '>=', $awal->format('Y-m-d'))
+            ->whereDate('jam_masuk', '<=', $sampai->copy()->addDay()->format('Y-m-d'))
+            ->whereNotIn('id', Lembur::whereNotNull('presensi_id')->select('presensi_id'))
+            ->get()
+            ->filter(fn ($p) => $p->is_anulir_presensi
+                || ($p->kategori_presensi_id == $this->kategori['Tepat Waktu'] && ! $p->is_pembatalan_reward));
+
+        if (($karyawan->unit_kerjas->jenis_karyawan ?? null) == 1) {
+            return Jadwal::where('user_id', $karyawan->user_id)
+                ->whereHas('shifts')
+                ->whereDate('tgl_mulai', '>=', $awal->format('Y-m-d'))
+                ->whereDate('tgl_mulai', '<=', $sampai->format('Y-m-d'))
+                ->pluck('id')
+                ->diff($hadir->pluck('jadwal_id'))
+                ->isEmpty();
+        }
+
+        $tanggalHadir = $hadir->map(fn ($p) => substr($p->jam_masuk, 0, 10))->flip();
+        $cuti = Cuti::where('user_id', $karyawan->user_id)->where('status_cuti_id', 4)->get(['tgl_from', 'tgl_to']);
+
+        for ($tanggal = $awal->copy(); $tanggal->lte($sampai); $tanggal->addDay()) {
+            $sedangCuti = $cuti->contains(fn ($c) => $tanggal->between(Carbon::parse($c->tgl_from)->startOfDay(), Carbon::parse($c->tgl_to)->endOfDay()));
+            if ($this->jamNonShift($tanggal) && ! $sedangCuti && ! $tanggalHadir->has($tanggal->format('Y-m-d'))) {
                 return false;
             }
-
-            return substr($nikDb, -4) === $suffix;
-        });
-
-        if ($matches->isEmpty()) {
-            return null;
         }
 
-        if ($matches->count() > 1) {
-            throw new \Exception(
-                "Ditemukan lebih dari satu karyawan dengan NIK berakhiran '{$suffix}'. Harap gunakan NIK 8 digit penuh di file import."
-            );
-        }
-
-        return $matches->first();
+        return true;
     }
 
-    /**
-     * =========================
-     * LOGGING
-     * =========================
-     */
-    private function logImportInfo(string $message, array $context = []): void
+    private function adaIzin(DataKaryawan $karyawan, Carbon $awal): bool
     {
-        Log::channel('import_presensi')->info($message, $context);
+        return RiwayatIzin::where('user_id', $karyawan->user_id)
+            ->where('tgl_izin', 'like', $awal->format('Y-m').'%')
+            ->where('status_izin_id', 2)
+            ->exists();
     }
 
-    private function logImportWarning(string $message, array $context = []): void
+    private function adaCutiNonAdministratif(DataKaryawan $karyawan, Carbon $awal): bool
     {
-        Log::channel('import_presensi')->warning($message, $context);
-    }
-
-    private function logImportError(string $message, array $context = []): void
-    {
-        Log::channel('import_presensi')->error($message, $context);
-    }
-
-    private function buildLogContext(array $row = [], array $extra = []): array
-    {
-        return array_merge([
-            'row_number' => $this->getRowNumber(),
-            'tanggal' => $row['tanggal'] ?? null,
-            'jam' => $row['jam'] ?? null,
-            'pin' => $row['pin'] ?? null,
-        ], $extra);
+        return Cuti::where('user_id', $karyawan->user_id)
+            ->where('status_cuti_id', 4)
+            ->whereHas('tipe_cutis', fn ($q) => $q->where('cuti_administratif', 0))
+            ->get(['tgl_from', 'tgl_to'])
+            ->contains(fn ($cuti) => Carbon::parse($cuti->tgl_from)->lte($awal->copy()->endOfMonth()) && Carbon::parse($cuti->tgl_to)->gte($awal));
     }
 }

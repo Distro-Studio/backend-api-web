@@ -269,7 +269,7 @@ class DataRiwayatPerizinanController extends Controller
                 ], Response::HTTP_NOT_FOUND);
             }
 
-            $baseUrl = env('STORAGE_SERVER_DOMAIN');
+            $baseUrl = config('storage_server.public_url');
             $formattedData = $dataPerizinan->map(function ($dataPerizinan) use ($baseUrl) {
                 $userId = $dataPerizinan->users->id ?? null;
 
@@ -407,7 +407,7 @@ class DataRiwayatPerizinanController extends Controller
                 return response()->json(new WithoutDataResource(Response::HTTP_NOT_FOUND, 'Data izin karyawan tidak ditemukan.'), Response::HTTP_NOT_FOUND);
             }
 
-            $baseUrl = env('STORAGE_SERVER_DOMAIN');
+            $baseUrl = config('storage_server.public_url');
             $formattedData = [
                 'id' => $dataIzin->id,
                 'user' => [
@@ -478,7 +478,7 @@ class DataRiwayatPerizinanController extends Controller
                 if (!$relasiVerifikasi) {
                     return response()->json([
                         'status' => Response::HTTP_NOT_FOUND,
-                        'message' => "Anda tidak memiliki hak akses untuk verifikasi perizinan dengan modul '{$relasiVerifikasi->modul_verifikasis->label}'.",
+                        'message' => "Anda tidak memiliki hak akses untuk verifikasi perizinan.",
                         'relasi_verifikasi' => null,
                     ], Response::HTTP_NOT_FOUND);
                 }

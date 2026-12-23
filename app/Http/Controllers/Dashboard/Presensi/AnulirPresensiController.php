@@ -233,7 +233,7 @@ class AnulirPresensiController extends Controller
                 ], Response::HTTP_NOT_FOUND);
             }
 
-            $baseUrl = env('STORAGE_SERVER_DOMAIN');
+            $baseUrl = config('storage_server.public_url');
             $formattedData = $dataKaryawanAnulir->map(function ($karyawanAnulir) use ($isSuperAdmin, $baseUrl) {
                 $cariBerkasAnulir = Berkas::where('id', $karyawanAnulir->dokumen_anulir_id)->first();
                 $berkasAnulir = $cariBerkasAnulir ? $baseUrl . $cariBerkasAnulir->path : null;

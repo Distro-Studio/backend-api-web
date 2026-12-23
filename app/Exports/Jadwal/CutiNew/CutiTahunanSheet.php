@@ -114,7 +114,7 @@ class CutiTahunanSheet implements FromCollection, WithHeadings, WithMapping, Wit
         // Ambil data cuti user ini dengan tipe cuti yang sama
         $cutiUserCollection = Cuti::query()
             ->where('tipe_cuti_id', $this->tipeCutiId)
-            ->where('verifikator_2', 1)
+            ->where('status_cuti_id', 4)
             ->join('users', 'cutis.user_id', '=', 'users.id')
             ->join('data_karyawans', 'users.id', '=', 'data_karyawans.user_id')
             ->when($start && $end, function ($q) use ($start, $end) {

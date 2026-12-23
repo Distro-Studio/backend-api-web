@@ -342,7 +342,7 @@ class Karyawan_DetailController extends Controller
                         'role_asal' => $transfer->role_asals,
                         'role_tujuan' => $transfer->role_tujuans,
                         'alasan' => $transfer->alasan,
-                        'dokumen' => "https://192.168.0.20/RskiSistem24/file-storage/public" . $transfer->dokumen,
+                        'dokumen' => config('storage_server.public_url') . $transfer->dokumen,
                         'created_at' => $item->created_at,
                         'updated_at' => $item->updated_at
                     ],
@@ -492,7 +492,7 @@ class Karyawan_DetailController extends Controller
             }
 
             // Format data tukar jadwal
-            $baseUrl = env('STORAGE_SERVER_DOMAIN');
+            $baseUrl = config('storage_server.public_url');
             $formattedData = $tukarJadwal->map(function ($item) use ($baseUrl) {
                 return [
                     'id' => $item->id,
@@ -717,6 +717,7 @@ class Karyawan_DetailController extends Controller
                     'pertanyaan_jawaban' => $penilaian->pertanyaan_jawaban,
                     'total_pertanyaan' => $penilaian->total_pertanyaan,
                     'rata_rata' => $penilaian->rata_rata,
+                    'rekap_presensi' => $penilaian->rekap_presensi,
                     'created_at' => $penilaian->created_at,
                     'updated_at' => $penilaian->updated_at,
                 ];
@@ -757,10 +758,10 @@ class Karyawan_DetailController extends Controller
 
             // Ambil peserta_diklat yang berelasi dengan user tersebut
             $pesertaDiklats = PesertaDiklat::where('peserta', $user->id)
+                ->whereNotNull('jam_diakui')
                 ->with('diklats', 'diklats.berkas_dokumen_eksternals', 'users')
                 ->whereHas('diklats', function ($query) {
                     $query->where('kategori_diklat_id', 1) // Internal
-                        ->where('status_diklat_id', 4)
                         ->where('certificate_published', 1);
                 })
                 ->get();
@@ -771,7 +772,7 @@ class Karyawan_DetailController extends Controller
             $userName = $pesertaDiklats->first()->users;
             $formattedData = $pesertaDiklats->map(function ($pesertaDiklat) {
                 $diklat = $pesertaDiklat->diklats;
-                $server_url = "https://192.168.0.20/RskiSistem24/file-storage/public";
+                $server_url = config('storage_server.public_url');
 
                 return [
                     'id' => $diklat->id,
@@ -841,7 +842,7 @@ class Karyawan_DetailController extends Controller
                 'file_id' => $user->foto_profiles->file_id,
                 'nama' => $user->foto_profiles->nama,
                 'nama_file' => $user->foto_profiles->nama_file,
-                'path' => env('STORAGE_SERVER_DOMAIN') . $user->foto_profiles->path,
+                'path' => config('storage_server.public_url') . $user->foto_profiles->path,
                 'ext' => $user->foto_profiles->ext,
                 'size' => $user->foto_profiles->size,
             ] : null,

@@ -637,10 +637,11 @@ class PenyesuaianGajiController extends Controller
         if ($currentMonth >= 1 && $currentMonth <= 11) {
           $pph21 = CalculateHelper::calculatedPPH21ForMonths($penggajian->gaji_bruto, $penggajian->data_karyawans->ptkp_id);
         } else {
-          $pph21 = CalculateHelper::calculatedPPH21ForDecember($penggajian->data_karyawans->id, $penggajian->gaji_bruto, $totalPremi,  $totalTagihanPotongan, $penggajian->data_karyawans->ptkp_id);
+          $pph21 = CalculateHelper::calculatedPPH21ForDecember($penggajian->data_karyawans->id, $penggajian->gaji_bruto, $totalPremi, $penggajian->data_karyawans->ptkp_id);
         }
 
-        $takeHomePay = $penggajian->gaji_bruto - $totalPremi - $pph21;
+        $takeHomePay = $penggajian->gaji_bruto - $totalPremi - $pph21 - $totalTagihanPotongan;
+        $penggajian->total_premi = $totalPremi;
         $penggajian->pph_21 = $pph21;
         $penggajian->take_home_pay = $takeHomePay;
         $penggajian->save();
@@ -739,9 +740,10 @@ class PenyesuaianGajiController extends Controller
           ]);
         } else {
           $dataKaryawan = $penggajian->data_karyawans->id;
-          $pph21 = CalculateHelper::calculatedPPH21ForDecember($dataKaryawan, $penggajian->gaji_bruto, $totalPremi,  $totalTagihanPotongan, $penggajian->data_karyawans->ptkp_id);
+          $pph21 = CalculateHelper::calculatedPPH21ForDecember($dataKaryawan, $penggajian->gaji_bruto, $totalPremi, $penggajian->data_karyawans->ptkp_id);
 
-          $takeHomePay = $penggajian->gaji_bruto - $totalPremi - $pph21;
+          $takeHomePay = $penggajian->gaji_bruto - $totalPremi - $pph21 - $totalTagihanPotongan;
+        $penggajian->total_premi = $totalPremi;
 
           $penggajian->pph_21 = $pph21;
           $penggajian->take_home_pay = $takeHomePay;

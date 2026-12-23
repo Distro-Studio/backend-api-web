@@ -166,7 +166,7 @@ class PenggajianController extends Controller
             return response()->json(new WithoutDataResource(Response::HTTP_NOT_FOUND, 'Tidak ada data riwayat penggajian karyawan yang tersedia.'), Response::HTTP_NOT_FOUND);
         }
 
-        $baseUrl = env('STORAGE_SERVER_DOMAIN');
+        $baseUrl = config('storage_server.public_url');
         $formattedData = $datariwayatPenggajian->map(function ($riwayatPenggajian) use ($baseUrl) {
             return [
                 'id' => $riwayatPenggajian->id,
@@ -324,7 +324,7 @@ class PenggajianController extends Controller
             }
 
             // Dispatch the job to handle the calculation in the background
-            CreateGajiJob::dispatch($data_karyawan_ids, $sertakan_bor, $riwayatPenggajian->id);
+            CreateGajiJob::dispatch($data_karyawan_ids, $sertakan_bor, $riwayatPenggajian->id)->afterCommit();
 
             $this->createNotifikasiPenggajian($riwayatPenggajian, $periode);
 
@@ -360,7 +360,7 @@ class PenggajianController extends Controller
             return response()->json(new WithoutDataResource(Response::HTTP_NOT_FOUND, 'Data riwayat penggajian tidak ditemukan.'), Response::HTTP_NOT_FOUND);
         }
 
-        $baseUrl = env('STORAGE_SERVER_DOMAIN');
+        $baseUrl = config('storage_server.public_url');
         $riwayatPenggajianData = [
             'id' => $riwayatPenggajian->id,
             'periode' => $riwayatPenggajian->periode,
@@ -410,7 +410,7 @@ class PenggajianController extends Controller
         ];
 
         $penggajians = $riwayatPenggajian->penggajians;
-        $baseUrl = env('STORAGE_SERVER_DOMAIN');
+        $baseUrl = config('storage_server.public_url');
         $formattedData = $penggajians->map(function ($penggajian) use ($baseUrl) {
             $dataKaryawan = $penggajian->data_karyawans;
             $user = $dataKaryawan->users;
@@ -622,7 +622,7 @@ class PenggajianController extends Controller
         $totalPotonganTambahan = $potonganTambahan->sum('besaran');
         $totalPotongan = $totalPotonganTetap + $totalPotonganTambahan;
 
-        $baseUrl = env('STORAGE_SERVER_DOMAIN');
+        $baseUrl = config('storage_server.public_url');
         $formattedData = [
             'user' => [
                 'id' => $user->id,

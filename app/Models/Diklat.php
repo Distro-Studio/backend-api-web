@@ -13,6 +13,20 @@ class Diklat extends Model
     use HasFactory;
     protected $guarded = ['id'];
 
+    /** Rahasia pembuat kode QR, tidak boleh ikut terkirim ke aplikasi. */
+    protected $hidden = ['kunci_presensi'];
+
+    /** tgl_mulai tersimpan dalam dua format: Y-m-d H:i:s (sekarang) dan d-m-Y (data lama). */
+    public const TGL_MULAI = "CASE WHEN SUBSTR(tgl_mulai, 5, 1) = '-' THEN SUBSTR(tgl_mulai, 1, 10) ELSE STR_TO_DATE(tgl_mulai, '%d-%m-%Y') END";
+
+    public function scopeMulaiAntara($query, $dari, $sampai)
+    {
+        return $query->whereRaw('(' . self::TGL_MULAI . ') BETWEEN ? AND ?', [
+            \Carbon\Carbon::parse($dari)->format('Y-m-d'),
+            \Carbon\Carbon::parse($sampai)->format('Y-m-d'),
+        ]);
+    }
+
     protected $casts = [
         'id' => 'integer',
         'gambar' => 'integer',

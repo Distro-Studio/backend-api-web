@@ -105,7 +105,7 @@ class DataKaryawanController extends Controller
         ], Response::HTTP_NOT_FOUND);
       }
 
-      $baseUrl = 'https://storage.sikarski.cloud';
+      $baseUrl = config('storage_server.public_url');
       $formattedData = $userNonShift->map(function ($user) use ($baseUrl) {
         $unitKerja = $user->data_karyawans->unit_kerjas ?? null;
 
@@ -168,7 +168,7 @@ class DataKaryawanController extends Controller
         ], Response::HTTP_NOT_FOUND);
       }
 
-      $baseUrl = 'https://storage.sikarski.cloud';
+      $baseUrl = config('storage_server.public_url');
       $formattedData = $userShift->map(function ($user) use ($baseUrl) {
         $unitKerja = $user->data_karyawans->unit_kerjas ?? null;
 
@@ -228,7 +228,7 @@ class DataKaryawanController extends Controller
         ], Response::HTTP_NOT_FOUND);
       }
 
-      $baseUrl = 'https://storage.sikarski.cloud';
+      $baseUrl = config('storage_server.public_url');
       $formattedData = $users->map(function ($user) use ($baseUrl) {
         $unitKerja = $user->data_karyawans->unit_kerjas ?? null;
         $statusKaryawan = $user->data_karyawans->status_karyawans ?? null;
@@ -982,7 +982,7 @@ class DataKaryawanController extends Controller
       }
 
       // $baseUrl = env('STORAGE_SERVER_DOMAIN');
-      $baseUrl = 'https://storage.sikarski.cloud';
+      $baseUrl = config('storage_server.public_url');
       $formattedData = $dataKaryawan->map(function ($karyawan) use ($isSuperAdmin, $baseUrl) {
         $dataKeluargas = $karyawan->data_keluargas;
         $ayah = $dataKeluargas->where('hubungan', 'Ayah')->first();
@@ -1293,23 +1293,16 @@ class DataKaryawanController extends Controller
       $total_durasi_internal = PesertaDiklat::where('peserta', $karyawan->users->id)
         ->whereHas('diklats', function ($query) use ($currentYear) {
           $query->where('kategori_diklat_id', 1) // Internal
-            ->where('status_diklat_id', 4)
-            ->where('certificate_published', 1)
-            ->whereRaw("YEAR(STR_TO_DATE(tgl_mulai, '%d-%m-%Y')) = ?", [$currentYear]);
+            ->mulaiAntara("$currentYear-01-01", "$currentYear-12-31");
         })
-        ->with('diklats')
-        ->get()
-        ->sum(fn($pd) => $pd->diklats?->durasi ?? 0);
+        ->sum('jam_diakui');
 
       $total_durasi_eksternal = PesertaDiklat::where('peserta', $karyawan->users->id)
         ->whereHas('diklats', function ($query) use ($currentYear) {
           $query->where('kategori_diklat_id', 2) // Eksternal
-            ->where('status_diklat_id', 4)
-            ->whereRaw("YEAR(STR_TO_DATE(tgl_mulai, '%d-%m-%Y')) = ?", [$currentYear]);
+            ->mulaiAntara("$currentYear-01-01", "$currentYear-12-31");
         })
-        ->with('diklats')
-        ->get()
-        ->sum(fn($pd) => $pd->diklats?->durasi ?? 0);
+        ->sum('jam_diakui');
 
       // Ambil nilai pj_unit_kerja
       $pjUnitKerjaValue = $karyawan->pj_unit_kerja;
@@ -1331,7 +1324,7 @@ class DataKaryawanController extends Controller
 
       // Format the karyawan data
       // $baseUrl = env('STORAGE_SERVER_DOMAIN');
-      $baseUrl = 'https://storage.sikarski.cloud';
+      $baseUrl = config('storage_server.public_url');
       $formattedData = [
         'id' => $karyawan->id,
         'user' => [
@@ -1535,20 +1528,16 @@ class DataKaryawanController extends Controller
       $total_durasi_internal = PesertaDiklat::where('peserta', $karyawan->users->id)
         ->whereHas('diklats', function ($query) use ($currentYear) {
           $query->where('kategori_diklat_id', 1) // Internal
-            ->whereRaw("EXTRACT(YEAR FROM TO_DATE(tgl_mulai, 'DD-MM-YYYY')) = ?", [$currentYear]);
+            ->mulaiAntara("$currentYear-01-01", "$currentYear-12-31");
         })
-        ->with('diklats')
-        ->get()
-        ->sum(fn($pd) => $pd->diklats?->durasi ?? 0);
+        ->sum('jam_diakui');
 
       $total_durasi_eksternal = PesertaDiklat::where('peserta', $karyawan->users->id)
         ->whereHas('diklats', function ($query) use ($currentYear) {
           $query->where('kategori_diklat_id', 2) // Eksternal
-            ->whereRaw("EXTRACT(YEAR FROM TO_DATE(tgl_mulai, 'DD-MM-YYYY')) = ?", [$currentYear]);
+            ->mulaiAntara("$currentYear-01-01", "$currentYear-12-31");
         })
-        ->with('diklats')
-        ->get()
-        ->sum(fn($pd) => $pd->diklats?->durasi ?? 0);
+        ->sum('jam_diakui');
 
       // $berkasFields = [
       //   'file_ktp' => $karyawan->file_ktp ?? null,
@@ -1592,7 +1581,7 @@ class DataKaryawanController extends Controller
       }
 
       // Format the karyawan data
-      $baseUrl = 'https://storage.sikarski.cloud';
+      $baseUrl = config('storage_server.public_url');
       $formattedData = [
         'id' => $karyawan->id,
         'user' => [

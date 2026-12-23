@@ -38,7 +38,7 @@ class DiklatEksternalExport implements FromCollection, WithHeadings, WithMapping
         if (! empty($this->tglMulai) && ! empty($this->tglSelesai)) {
             $tglMulai = Carbon::createFromFormat('d-m-Y', $this->tglMulai)->startOfDay()->format('Y-m-d');
             $tglSelesai = Carbon::createFromFormat('d-m-Y', $this->tglSelesai)->endOfDay()->format('Y-m-d');
-            $query->whereBetween('tgl_mulai', [$tglMulai, $tglSelesai]);
+            $query->mulaiAntara($tglMulai, $tglSelesai);
         }
 
         // Filter by karyawan (user_id)
@@ -46,9 +46,9 @@ class DiklatEksternalExport implements FromCollection, WithHeadings, WithMapping
             $userId = $this->filters['user_id'];
             $query->whereHas('peserta_diklat', function ($q) use ($userId) {
                 if (is_array($userId)) {
-                    $q->whereIn('user_id', $userId);
+                    $q->whereIn('peserta', $userId);
                 } else {
-                    $q->where('user_id', '=', $userId);
+                    $q->where('peserta', '=', $userId);
                 }
             });
         }

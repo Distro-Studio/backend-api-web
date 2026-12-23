@@ -32,6 +32,7 @@ use App\Http\Resources\Dashboard\Jadwal\CutiJadwalResource;
 use App\Http\Resources\Publik\WithoutData\WithoutDataResource;
 use App\Models\HakCuti;
 use App\Models\RiwayatIzin;
+use App\Services\HakCutiService;
 
 class DataCutiController extends Controller
 {
@@ -296,33 +297,17 @@ class DataCutiController extends Controller
                 ], Response::HTTP_NOT_FOUND);
             }
 
-            $baseUrl = env('STORAGE_SERVER_DOMAIN');
+            $baseUrl = config('storage_server.public_url');
             $formattedData = $dataCuti->map(function ($dataCuti) use ($baseUrl) {
                 $userId = $dataCuti->users->id ?? null;
 
-                // Ambil kuota cuti berdasarkan tipe cuti
-                $tipeCuti = TipeCuti::find($dataCuti->tipe_cuti_id);
+                $tipeCuti = TipeCuti::withTrashed()->find($dataCuti->tipe_cuti_id);
                 $hakCuti = HakCuti::where('data_karyawan_id', $dataCuti->users->data_karyawan_id)
-                    ->where('tipe_cuti_id', $tipeCuti->id)
+                    ->where('tipe_cuti_id', $dataCuti->tipe_cuti_id)
                     ->first();
-                $quotaTipeCuti = $tipeCuti->kuota;
-                $quotaHakCuti = $hakCuti->kuota;
-
-                // Hitung jumlah hari cuti yang sudah digunakan dalam tahun ini
-                $usedDays = Cuti::where('tipe_cuti_id', $tipeCuti->id)
-                    ->where('status_cuti_id', 4)
-                    ->where('user_id', $userId)
-                    ->whereYear('created_at', Carbon::now('Asia/Jakarta')->year)
-                    ->get()
-                    ->sum(function ($cuti) {
-                        $tglFrom = Carbon::parse($cuti->tgl_from);
-                        $tglTo = Carbon::parse($cuti->tgl_to);
-                        return $tglFrom->diffInDays($tglTo) + 1;
-                    });
-                // dd($usedDays);
-
-                // Hitung sisa kuota
-                $sisaKuota = max(0, $quotaHakCuti - $usedDays);
+                $ringkasanCuti = $hakCuti && $tipeCuti
+                    ? app(HakCutiService::class)->ringkasan($hakCuti, $userId, $tipeCuti)
+                    : ['kuota' => $tipeCuti->kuota ?? 0, 'used_kuota' => 0, 'sisa_kuota' => 0];
 
                 // Ambil max_order dari modul_verifikasis
                 $modulVerifikasi = ModulVerifikasi::where('id', 3)->first(); // 3 untuk modul cuti
@@ -404,7 +389,7 @@ class DataCutiController extends Controller
                         'updated_at' => $tipeCuti->updated_at,
                     ] : null,
                     'kuota' => $hakCuti->kuota,
-                    'used_kuota' => $hakCuti->used_kuota,
+                    'used_kuota' => $ringkasanCuti['used_kuota'],
                     'created_at' => $hakCuti->created_at,
                     'updated_at' => $hakCuti->updated_at,
                 ] : null;
@@ -440,8 +425,9 @@ class DataCutiController extends Controller
                     'tgl_to' => $dataCuti->tgl_to,
                     'catatan' => $dataCuti->catatan,
                     'durasi' => $dataCuti->durasi,
-                    'total_kuota' => $quotaTipeCuti,
-                    'sisa_kuota' => $dataCuti->status_cuti_id === 4 ? $quotaHakCuti : $sisaKuota,
+                    'total_kuota' => $ringkasanCuti['kuota'],
+                    'used_kuota' => $ringkasanCuti['used_kuota'],
+                    'sisa_kuota' => $ringkasanCuti['sisa_kuota'],
                     'status_cuti' => $dataCuti->status_cutis,
                     'alasan' => $dataCuti->alasan ?? null,
                     'relasi_verifikasi' => $formattedRelasiVerifikasi,
@@ -475,20 +461,14 @@ class DataCutiController extends Controller
             $data = $request->validated();
             $verifikatorId = Auth::id();
 
-            $tglFrom = Carbon::createFromFormat('d-m-Y', $data['tgl_from'])->format('Y-m-d');
-            $tglTo = Carbon::createFromFormat('d-m-Y', $data['tgl_to'])->format('Y-m-d');
+            $hakCutiService = app(HakCutiService::class);
+            $tglFrom = Carbon::createFromFormat('!d-m-Y', $data['tgl_from']);
+            $tglTo = Carbon::createFromFormat('!d-m-Y', $data['tgl_to']);
+            if ($tglTo->lt($tglFrom)) {
+                return response()->json(new WithoutDataResource(Response::HTTP_BAD_REQUEST, 'Tanggal selesai cuti tidak boleh sebelum tanggal mulai.'), Response::HTTP_BAD_REQUEST);
+            }
 
-            $overlappingCuti = Cuti::where('user_id', $data['user_id'])
-                ->where(function ($query) use ($tglFrom, $tglTo) {
-                    $query->whereBetween(DB::raw("STR_TO_DATE(tgl_from, '%d-%m-%Y')"), [$tglFrom, $tglTo])
-                        ->orWhereBetween(DB::raw("STR_TO_DATE(tgl_to, '%d-%m-%Y')"), [$tglFrom, $tglTo])
-                        ->orWhere(function ($query) use ($tglFrom, $tglTo) {
-                            $query->where(DB::raw("STR_TO_DATE(tgl_from, '%d-%m-%Y')"), '<=', $tglFrom)
-                                ->where(DB::raw("STR_TO_DATE(tgl_to, '%d-%m-%Y')"), '>=', $tglTo);
-                        });
-                })
-                ->exists();
-            if ($overlappingCuti) {
+            if ($hakCutiService->bentrok($data['user_id'], $tglFrom, $tglTo)) {
                 return response()->json(new WithoutDataResource(Response::HTTP_BAD_REQUEST, 'Karyawan tersebut sudah memiliki cuti pada rentang tanggal yang diajukan.'), Response::HTTP_BAD_REQUEST);
             }
 
@@ -518,47 +498,18 @@ class DataCutiController extends Controller
                 return response()->json(new WithoutDataResource(Response::HTTP_BAD_REQUEST, 'Hak cuti untuk tipe cuti tersebut tidak ditemukan pada karyawan ini.'), Response::HTTP_BAD_REQUEST);
             }
 
+            $durasi = $tglFrom->diffInDays($tglTo) + 1;
+            $sisa = $hakCutiService->kekuranganKuota($hakCuti, $data['user_id'], $hakCuti->tipe_cutis, $tglFrom, $tglTo);
+            if (!is_null($sisa)) {
+                $message = "Durasi cuti ({$durasi} hari) melebihi sisa kuota tipe cuti '{$hakCuti->tipe_cutis->nama}'. Sisa kuota: {$sisa} hari.";
+                return response()->json(new WithoutDataResource(Response::HTTP_BAD_REQUEST, $message), Response::HTTP_BAD_REQUEST);
+            }
+
             DB::beginTransaction();
 
-            // Menghitung durasi cuti dalam hari
-            $durasi = Carbon::parse($tglFrom)->diffInDays($tglTo) + 1;
-
-            if (!$hakCuti->tipe_cutis->is_unlimited) {
-                // Validasi durasi cuti tidak boleh melebihi kuota di hak_cuti
-                if ($durasi > $hakCuti->kuota) {
-                    $message = "Durasi cuti ({$durasi} hari) melebihi kuota yang diizinkan untuk tipe cuti '{$hakCuti->tipe_cutis->nama}'. Kuota maksimal: {$hakCuti->kuota} hari.";
-                    return response()->json(new WithoutDataResource(Response::HTTP_BAD_REQUEST, $message), Response::HTTP_BAD_REQUEST);
-                }
-
-                // Ambil semua data cuti dengan tipe_cuti_id dan user_id yang sama pada tahun berjalan
-                $currentYear = Carbon::now('Asia/Jakarta')->year;
-                $cutiRecords = Cuti::where('user_id', $data['user_id'])
-                    ->where('tipe_cuti_id', $data['tipe_cuti_id'])
-                    ->where('status_cuti_id', 4)
-                    ->where(function ($query) use ($currentYear) {
-                        $query->whereYear(DB::raw("STR_TO_DATE(tgl_from, '%d-%m-%Y')"), $currentYear);
-                    })
-                    ->get();
-
-                // Hitung total durasi cuti yang sudah diambil
-                $totalDurasiDiambil = $cutiRecords->sum('durasi');
-
-                // Hitung sisa kuota dengan mengurangi kuota hak cuti dengan durasi yang sudah diambil
-                $sisaKuota = max(0, $hakCuti->kuota - $totalDurasiDiambil);
-
-                // Kurangi sisa kuota dengan durasi cuti yang akan diambil sekarang
-                $sisaSetelahPengajuan = max(0, $sisaKuota - $durasi);
-
-                // Validasi total durasi terhadap kuota
-                if ($sisaSetelahPengajuan < 0) {
-                    $message = "Durasi cuti melebihi kuota yang diizinkan untuk tipe cuti '{$hakCuti->tipe_cutis->nama}'. Sisa kuota cuti tahun ini: {$sisaKuota} hari. Durasi cuti yang diajukan: {$durasi} hari.";
-                    return response()->json(new WithoutDataResource(Response::HTTP_BAD_REQUEST, $message), Response::HTTP_BAD_REQUEST);
-                }
-
-                $data['sisa_kuota'] = $sisaSetelahPengajuan;
-            } else {
-                $data['sisa_kuota'] = 0;
-            }
+            // Perkiraan sisa bila pengajuan ini disetujui
+            $terpakai = $hakCutiService->terpakai($data['user_id'], $hakCuti->tipe_cutis, ...HakCutiService::tahun($tglFrom->year));
+            $data['sisa_kuota'] = $hakCuti->tipe_cutis->is_unlimited ? 0 : max(0, $hakCuti->kuota - $terpakai - $durasi);
 
             // Menambahkan durasi ke data sebelum menyimpan
             $data['durasi'] = $durasi;
@@ -630,7 +581,7 @@ class DataCutiController extends Controller
                 return response()->json(new WithoutDataResource(Response::HTTP_NOT_FOUND, 'Data cuti karyawan tidak ditemukan.'), Response::HTTP_NOT_FOUND);
             }
 
-            $baseUrl = env('STORAGE_SERVER_DOMAIN');
+            $baseUrl = config('storage_server.public_url');
             $listCuti = $dataCuti->users->cutis->map(function ($cuti) use ($baseUrl) {
                 // Pengecekan soft delete hak_cuti dan tipe_cuti
                 $hakCuti = $cuti->hak_cutis;
@@ -758,21 +709,29 @@ class DataCutiController extends Controller
 
         try {
             if (!Gate::allows('edit cutiKaryawan')) {
+                DB::rollBack();
                 return response()->json(new WithoutDataResource(Response::HTTP_FORBIDDEN, 'Anda tidak memiliki hak akses untuk melakukan proses ini.'), Response::HTTP_FORBIDDEN);
             }
 
             $data = $request->validated();
             $dataCuti = Cuti::find($id);
             if (!$dataCuti) {
+                DB::rollBack();
                 return response()->json(new WithoutDataResource(Response::HTTP_NOT_FOUND, 'Data cuti karyawan tidak ditemukan.'), Response::HTTP_NOT_FOUND);
             }
 
-            // Konversi tanggal input ke Y-m-d untuk perhitungan durasi
-            $tglFromBaru = Carbon::createFromFormat('d-m-Y', $data['tgl_from'])->format('Y-m-d');
-            $tglToBaru = Carbon::createFromFormat('d-m-Y', $data['tgl_to'])->format('Y-m-d');
-
-            // Menghitung durasi cuti dalam hari
-            $durasiBaru = Carbon::parse($tglFromBaru)->diffInDays(Carbon::parse($tglToBaru)) + 1;
+            $hakCutiService = app(HakCutiService::class);
+            $tglFromBaru = Carbon::createFromFormat('!d-m-Y', $data['tgl_from']);
+            $tglToBaru = Carbon::createFromFormat('!d-m-Y', $data['tgl_to']);
+            if ($tglToBaru->lt($tglFromBaru)) {
+                DB::rollBack();
+                return response()->json(new WithoutDataResource(Response::HTTP_BAD_REQUEST, 'Tanggal selesai cuti tidak boleh sebelum tanggal mulai.'), Response::HTTP_BAD_REQUEST);
+            }
+            if ($hakCutiService->bentrok($dataCuti->user_id, $tglFromBaru, $tglToBaru, $dataCuti->id)) {
+                DB::rollBack();
+                return response()->json(new WithoutDataResource(Response::HTTP_BAD_REQUEST, 'Karyawan tersebut sudah memiliki cuti pada rentang tanggal yang diajukan.'), Response::HTTP_BAD_REQUEST);
+            }
+            $durasiBaru = $tglFromBaru->diffInDays($tglToBaru) + 1;
 
             // Ambil data_karyawan_id untuk akses hak_cuti
             $dataKaryawan = DataKaryawan::where('user_id', $dataCuti->user_id)->first();
@@ -797,60 +756,24 @@ class DataCutiController extends Controller
                 return response()->json(new WithoutDataResource(Response::HTTP_BAD_REQUEST, 'Hak cuti untuk tipe cuti baru tidak ditemukan.'), Response::HTTP_BAD_REQUEST);
             }
 
-            // Durasi lama cuti yang sudah tersimpan
-            $durasiLama = $dataCuti->durasi;
-
-            // Jika tipe cuti berubah
-            if ($data['tipe_cuti_id'] != $dataCuti->tipe_cuti_id) {
-                if ($hakCutiLama && !$hakCutiLama->tipe_cutis->is_unlimited) {
-                    $hakCutiLama->kuota += $durasiLama;
-                    $hakCutiLama->used_kuota -= $durasiLama;
-                    $hakCutiLama->save();
-                }
-
-                if (!$hakCutiBaru->tipe_cutis->is_unlimited) {
-                    if ($hakCutiBaru->kuota < $durasiBaru) {
-                        DB::rollBack();
-                        return response()->json(
-                            new WithoutDataResource(
-                                Response::HTTP_BAD_REQUEST,
-                                "Kuota hak cuti untuk tipe cuti baru tidak mencukupi. Sisa kuota: {$hakCutiBaru->kuota} hari, durasi cuti: {$durasiBaru} hari."
-                            ),
-                            Response::HTTP_BAD_REQUEST
-                        );
-                    }
-
-                    $hakCutiBaru->kuota -= $durasiBaru;
-                    $hakCutiBaru->used_kuota += $durasiBaru;
-                    $hakCutiBaru->save();
-                }
-            } else {
-                // Jika hanya tanggal yang berubah
-                $selisihDurasi = $durasiBaru - $durasiLama;
-
-                if ($selisihDurasi != 0 && !$hakCutiBaru->tipe_cutis->is_unlimited) {
-                    if ($selisihDurasi > 0 && $hakCutiBaru->kuota < $selisihDurasi) {
-                        DB::rollBack();
-                        return response()->json(
-                            new WithoutDataResource(
-                                Response::HTTP_BAD_REQUEST,
-                                "Kuota hak cuti tidak mencukupi untuk penambahan durasi cuti. Sisa kuota: {$hakCutiBaru->kuota} hari, tambahan durasi: {$selisihDurasi} hari."
-                            ),
-                            Response::HTTP_BAD_REQUEST
-                        );
-                    }
-
-                    $hakCutiBaru->kuota -= $selisihDurasi;
-                    $hakCutiBaru->used_kuota += $selisihDurasi;
-                    $hakCutiBaru->save();
-                }
+            $sisa = $hakCutiService->kekuranganKuota($hakCutiBaru, $dataCuti->user_id, $hakCutiBaru->tipe_cutis, $tglFromBaru, $tglToBaru, $dataCuti->id);
+            if (!is_null($sisa)) {
+                DB::rollBack();
+                return response()->json(new WithoutDataResource(
+                    Response::HTTP_BAD_REQUEST,
+                    "Kuota hak cuti tidak mencukupi. Sisa kuota: {$sisa} hari, durasi cuti: {$durasiBaru} hari."
+                ), Response::HTTP_BAD_REQUEST);
             }
 
-            // Update data cuti
+            // Cuti yang diubah harus disetujui ulang pada verifikasi tahap 2, sehingga belum dihitung terpakai
             $data['durasi'] = $durasiBaru;
-            $data['status_cuti_id'] = 2; // misal status "diupdate"
-
+            $data['hak_cuti_id'] = $hakCutiBaru->id;
+            $data['status_cuti_id'] = 2;
             $dataCuti->update($data);
+
+            foreach (collect([$hakCutiLama, $hakCutiBaru])->filter(fn ($hak) => $hak?->tipe_cutis)->unique('id') as $hakCuti) {
+                $hakCutiService->sinkronkan($hakCuti, $dataCuti->user_id, $hakCuti->tipe_cutis);
+            }
 
             DB::commit();
 
@@ -897,119 +820,11 @@ class DataCutiController extends Controller
 
             DB::beginTransaction();
 
-            $now = Carbon::now('Asia/Jakarta');
-
-            // Looping untuk mendapatkan ID yang perlu di-restore sebelum menghapus cuti
-            // foreach ($idsCuti as $cutiId) {
-            //     $cuti = Cuti::find($cutiId);
-            //     if ($cuti) {
-            //         $hakCuti = HakCuti::find($cuti->hak_cuti_id);
-            //         if ($hakCuti) {
-            //             $isUnlimited = $hakCuti->tipe_cutis?->is_unlimited ?? false;
-            //             Log::info("Cuti ID {$cuti->id} tidak memulihkan kuota karena tipe cuti unlimited.");
-
-            //             if (!$isUnlimited) {
-            //                 $tglFrom = Carbon::createFromFormat('d-m-Y', $cuti->tgl_from)->startOfDay();
-            //                 $tglTo = Carbon::createFromFormat('d-m-Y', $cuti->tgl_to)->endOfDay();
-
-            //                 if ($now->between($tglFrom, $tglTo)) {
-            //                     // 1. Cuti masih berjalan
-            //                     $sisaHari = $now->diffInDays($tglTo) + 1;
-            //                     $hakCuti->kuota += $sisaHari;
-            //                     $hakCuti->used_kuota -= $sisaHari;
-            //                 } elseif ($now->lt($tglFrom)) {
-            //                     // 2. Cuti belum berjalan
-            //                     $hakCuti->kuota += $cuti->durasi;
-            //                     $hakCuti->used_kuota -= $cuti->durasi;
-            //                 }
-
-            //                 // 3. Cuti selesai → tidak perlu kembalikan kuota
-            //                 $hakCuti->save();
-            //             }
-            //         } else {
-            //             Log::warning("Hak cuti dengan ID {$cuti->hak_cuti_id} tidak ditemukan saat delete cuti ID {$cutiId}.");
-            //         }
-
-            //         // Restore data presensi, jadwal, izin, lembur sesuai kode lama
-            //         $restoreData = [
-            //             Presensi::class => json_decode($cuti->presensi_ids, true) ?? [],
-            //             Jadwal::class => json_decode($cuti->jadwal_ids, true) ?? [],
-            //             RiwayatIzin::class => json_decode($cuti->izin_ids, true) ?? [],
-            //             Lembur::class => json_decode($cuti->lembur_ids, true) ?? []
-            //         ];
-
-            //         // Loop untuk restore semua entitas
-            //         foreach ($restoreData as $model => $ids) {
-            //             $this->restoreEntities($model, $ids);
-            //         }
-            //     }
-            // }
-
+            $hakCutiTerkait = collect();
             foreach ($idsCuti as $cutiId) {
                 $cuti = Cuti::find($cutiId);
                 if ($cuti) {
-                    $hakCuti = HakCuti::with('tipe_cutis')->find($cuti->hak_cuti_id);
-                    if ($hakCuti) {
-                        $isUnlimited = $hakCuti->tipe_cutis?->is_unlimited ?? false;
-
-                        if (!$isUnlimited) {
-                            $tglFrom = Carbon::createFromFormat('d-m-Y', $cuti->tgl_from)->startOfDay();
-                            $tglTo   = Carbon::createFromFormat('d-m-Y', $cuti->tgl_to)->endOfDay();
-
-                            // Berapa hari yang perlu dikembalikan?
-                            $restoreHari = 0;
-
-                            if ($now->between($tglFrom, $tglTo)) {
-                                // 1. Cuti sedang berjalan → kembalikan sisa hari dari hari ini sampai tgl_to
-                                $restoreHari = $now->diffInDays($tglTo) + 1;
-                            } elseif ($now->lt($tglFrom)) {
-                                // 2. Cuti belum berjalan → kembalikan full durasi
-                                $restoreHari = $cuti->durasi;
-                            }
-                            // 3. Cuti sudah selesai (now > tgl_to) → restoreHari tetap 0 (tidak dikembalikan)
-
-                            if ($restoreHari > 0) {
-                                // Tentukan batas maksimum kuota berdasarkan tipe_cuti_id
-                                $maxKuota = null;
-                                switch ($hakCuti->tipe_cuti_id) {
-                                    case 1:
-                                    case 5:
-                                        $maxKuota = 12;
-                                        break;
-                                    case 2:
-                                        $maxKuota = 92; // 3 bulan
-                                        break;
-                                    case 4:
-                                        $maxKuota = 30;
-                                        break;
-                                    case 6:
-                                        $maxKuota = 3;
-                                        break;
-                                    case 7:
-                                    case 8:
-                                        $maxKuota = 2;
-                                        break;
-                                }
-
-                                // Kembalikan kuota dengan batas maksimum
-                                if ($maxKuota !== null) {
-                                    $hakCuti->kuota = min($maxKuota, $hakCuti->kuota + $restoreHari);
-                                } else {
-                                    // Jika tipe lain yang belum di-mapping, biarkan seperti behavior awal
-                                    $hakCuti->kuota = $hakCuti->kuota + $restoreHari;
-                                }
-
-                                // Pastikan used_kuota tidak pernah minus
-                                $hakCuti->used_kuota = max(0, $hakCuti->used_kuota - $restoreHari);
-
-                                $hakCuti->save();
-                            }
-                        } else {
-                            Log::info("Kuota tidak dipulihkan karena tipe cuti '{$hakCuti->tipe_cutis->nama}' bersifat unlimited untuk cuti ID {$cuti->id}.");
-                        }
-                    } else {
-                        Log::warning("Hak cuti dengan ID {$cuti->hak_cuti_id} tidak ditemukan saat delete cuti ID {$cutiId}.");
-                    }
+                    $hakCutiTerkait[$cuti->hak_cuti_id] = $cuti->user_id;
 
                     // Restore data presensi, jadwal, izin, lembur sesuai kode lama
                     $restoreData = [
@@ -1028,6 +843,11 @@ class DataCutiController extends Controller
             // Setelah semua data di-restore, hapus cuti
             $deletedCount = Cuti::whereIn('id', $idsCuti)->delete();
 
+            // Kuota terpakai dihitung ulang dari cuti yang masih ada
+            HakCuti::with('tipe_cutis')->whereIn('id', $hakCutiTerkait->keys())->get()
+                ->filter(fn ($hakCuti) => $hakCuti->tipe_cutis)
+                ->each(fn ($hakCuti) => app(HakCutiService::class)->sinkronkan($hakCuti, $hakCutiTerkait[$hakCuti->id], $hakCuti->tipe_cutis));
+
             DB::commit();
 
             return response()->json([
@@ -1035,6 +855,7 @@ class DataCutiController extends Controller
                 'message' => "Total $deletedCount data cuti berhasil dihapus. Jika tipe cuti bukan administratif, maka reward presensi tidak akan dikembalikan."
             ], Response::HTTP_OK);
         } catch (\Exception $e) {
+            DB::rollBack();
             Log::error('| Cuti | - Error saat restore data cuti karyawan: ' . $e->getMessage());
             return response()->json([
                 'status' => Response::HTTP_INTERNAL_SERVER_ERROR,
@@ -1148,7 +969,7 @@ class DataCutiController extends Controller
                 if (!$relasiVerifikasi) {
                     return response()->json([
                         'status' => Response::HTTP_NOT_FOUND,
-                        'message' => "Anda tidak memiliki hak akses untuk verifikasi cuti tahap 1 dengan modul '{$relasiVerifikasi->modul_verifikasis->label}'.",
+                        'message' => "Anda tidak memiliki hak akses untuk verifikasi cuti tahap 1.",
                         'relasi_verifikasi' => null,
                     ], Response::HTTP_NOT_FOUND);
                 }
@@ -1258,7 +1079,7 @@ class DataCutiController extends Controller
                 if (!$relasiVerifikasi) {
                     return response()->json([
                         'status' => Response::HTTP_NOT_FOUND,
-                        'message' => "Anda tidak memiliki hak akses untuk verifikasi cuti tahap 2 dengan modul '{$relasiVerifikasi->modul_verifikasis->label}'.",
+                        'message' => "Anda tidak memiliki hak akses untuk verifikasi cuti tahap 2.",
                         'relasi_verifikasi' => null,
                     ], Response::HTTP_NOT_FOUND);
                 }
@@ -1287,18 +1108,36 @@ class DataCutiController extends Controller
 
             if ($request->has('verifikasi_kedua_disetujui') && $request->verifikasi_kedua_disetujui == 1) {
                 if ($status_cuti_id == 2) {
+                    DB::beginTransaction();
+
+                    // Kunci hak cuti agar dua persetujuan bersamaan tidak melewati kuota
+                    $hakCuti = HakCuti::with('tipe_cutis')->lockForUpdate()->find($cuti->hak_cuti_id);
+                    $tipeCuti = $hakCuti?->tipe_cutis;
+                    $hakCutiService = app(HakCutiService::class);
+                    if ($tipeCuti) {
+                        $sisa = $hakCutiService->kekuranganKuota($hakCuti, $cuti->user_id, $tipeCuti, Carbon::parse($cuti->tgl_from), Carbon::parse($cuti->tgl_to), $cuti->id);
+                        if (!is_null($sisa)) {
+                            DB::rollBack();
+                            return response()->json(new WithoutDataResource(
+                                Response::HTTP_BAD_REQUEST,
+                                "Cuti tidak dapat disetujui karena durasinya ({$cuti->durasi} hari) melebihi sisa kuota ({$sisa} hari)."
+                            ), Response::HTTP_BAD_REQUEST);
+                        }
+                    }
+
                     $cuti->status_cuti_id = 4;
                     $cuti->verifikator_2 = $verifikatorId;
                     $cuti->alasan = null;
                     $cuti->save();
 
                     // Step 1: Cek Hapus jadwal kerja shift dan non shift jika cuti mendadak dan jika masih ada jadwal
-                    $tglFrom = Carbon::createFromFormat('d-m-Y', $cuti->tgl_from)->format('Y-m-d');
-                    $tglTo = Carbon::createFromFormat('d-m-Y', $cuti->tgl_to)->format('Y-m-d');
+                    $tglFrom = Carbon::parse($cuti->tgl_from)->format('Y-m-d');
+                    $tglTo = Carbon::parse($cuti->tgl_to)->format('Y-m-d');
 
                     $userId = $cuti->user_id;
                     $data_karyawan = DataKaryawan::with('unit_kerjas')->where('user_id', $userId)->first();
                     if (!$data_karyawan) {
+                        DB::rollBack();
                         return response()->json(new WithoutDataResource(Response::HTTP_NOT_FOUND, 'Data karyawan tidak ditemukan.'), Response::HTTP_NOT_FOUND);
                     }
 
@@ -1316,22 +1155,9 @@ class DataCutiController extends Controller
                         $this->deletePresensiJadwalIzin($userId, $tglFrom, $tglTo, $cuti);
                     }
 
-                    // Update kuota
-                    $hakCuti = HakCuti::find($cuti->hak_cuti_id);
-                    if ($hakCuti) {
-                        $isUnlimited = $hakCuti->tipe_cutis?->is_unlimited ?? false;
-
-                        if (!$isUnlimited) {
-                            // Kurangi kuota hanya jika bukan unlimited
-                            $durasi = $cuti->durasi;
-                            // $hakCuti->kuota = max(0, $hakCuti->kuota - $durasi);
-                            $hakCuti->used_kuota = $hakCuti->used_kuota + $durasi;
-                            $hakCuti->save();
-                            $cuti->sisa_kuota = max(0, $hakCuti->kuota);
-                        } else {
-                            $cuti->sisa_kuota = 0;
-                            Log::info("Kuota tidak dikurangi karena tipe cuti '{$hakCuti->tipe_cutis->nama}' bersifat unlimited.");
-                        }
+                    if ($tipeCuti) {
+                        $hakCutiService->sinkronkan($hakCuti, $cuti->user_id, $tipeCuti);
+                        $cuti->sisa_kuota = $hakCutiService->ringkasan($hakCuti, $cuti->user_id, $tipeCuti, ...HakCutiService::tahun(Carbon::parse($cuti->tgl_from)->year))['sisa_kuota'];
                         $cuti->save();
                     } else {
                         Log::warning("Hak cuti ID {$cuti->hak_cuti_id} tidak ditemukan saat verifikasi tahap 2 cuti ID {$cutiId}.");
@@ -1387,6 +1213,8 @@ class DataCutiController extends Controller
                         }
                     }
 
+                    DB::commit();
+
                     $this->createNotifikasiCutiTahap2($cuti, 'Disetujui');
 
                     return response()->json(new WithoutDataResource(Response::HTTP_OK, "Verifikasi tahap 2 untuk Cuti '{$cuti->tipe_cutis->nama}' telah disetujui."), Response::HTTP_OK);
@@ -1410,6 +1238,7 @@ class DataCutiController extends Controller
                 return response()->json(new WithoutDataResource(Response::HTTP_BAD_REQUEST, 'Aksi tidak valid.'), Response::HTTP_BAD_REQUEST);
             }
         } catch (\Exception $e) {
+            DB::rollBack();
             Log::error('| Cuti | - Error function verifikasiTahap2: ' . $e->getMessage());
             return response()->json([
                 'status' => Response::HTTP_INTERNAL_SERVER_ERROR,
@@ -1460,9 +1289,7 @@ class DataCutiController extends Controller
 
     private function deleteLembur($userId, $cuti)
     {
-        $lemburIds = Lembur::where('user_id', $userId)
-            ->whereBetween('tgl_pengajuan', [$cuti->tgl_from, $cuti->tgl_to])
-            ->pluck('id');
+        $lemburIds = $this->lemburDalamRentang($userId, $cuti->tgl_from, $cuti->tgl_to);
         if ($lemburIds->isNotEmpty()) {
             Log::info("| Cuti | - Lembur dihapus untuk user_id {$userId} pada rentang {$cuti->tgl_from} - {$cuti->tgl_to}");
             Lembur::whereIn('id', $lemburIds)->delete();
@@ -1531,12 +1358,23 @@ class DataCutiController extends Controller
     private function getLemburIds($user_id_cuti, $tgl_from_cuti, $tgl_to_cuti)
     {
         return json_encode(
-            Lembur::where('user_id', $user_id_cuti)
-                ->whereBetween('tgl_pengajuan', [$tgl_from_cuti, $tgl_to_cuti]) // Karena tgl_pengajuan sudah dalam format d-m-Y
-                ->pluck('id')
+            $this->lemburDalamRentang($user_id_cuti, $tgl_from_cuti, $tgl_to_cuti)
                 ->map(fn($id) => (string) $id)
                 ->toArray()
         );
+    }
+
+    // tgl_pengajuan tersimpan sebagai teks d-m-Y, jadi tidak bisa dibandingkan langsung di SQL
+    private function lemburDalamRentang($userId, $tglFrom, $tglTo)
+    {
+        $dari = Carbon::parse($tglFrom)->startOfDay();
+        $sampai = Carbon::parse($tglTo)->endOfDay();
+
+        return Lembur::where('user_id', $userId)
+            ->get(['id', 'tgl_pengajuan'])
+            ->filter(fn($lembur) => Carbon::parse($lembur->tgl_pengajuan)->between($dari, $sampai))
+            ->pluck('id')
+            ->values();
     }
 
     // (2) - Restore Presensi, Jadwal, Izin, Lembur

@@ -74,7 +74,7 @@ class TagihanPotonganController extends Controller
         }
 
         // Format data untuk output
-        $baseUrl = env('STORAGE_SERVER_DOMAIN');
+        $baseUrl = config('storage_server.public_url');
         $formattedData = $dataTagihan->map(function ($tagihanPotongan) use ($baseUrl) {
             return [
                 'id' => $tagihanPotongan->id,
@@ -198,7 +198,7 @@ class TagihanPotonganController extends Controller
             return response()->json(new WithoutDataResource(Response::HTTP_NOT_FOUND, 'Tagihan potongan terkait tidak ditemukan.'), Response::HTTP_NOT_FOUND);
         }
 
-        $baseUrl = env('STORAGE_SERVER_DOMAIN');
+        $baseUrl = config('storage_server.public_url');
         $formattedData = [
             'id' => $tagihanPotongan->id,
             'user' => $tagihanPotongan->tagihan_karyawans->users ? [

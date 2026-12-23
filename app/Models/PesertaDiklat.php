@@ -14,7 +14,9 @@ class PesertaDiklat extends Model
     protected $casts = [
         'id' => 'integer',
         'diklat_id' => 'integer',
-        'peserta' => 'integer'
+        'peserta' => 'integer',
+        'jam_diakui' => 'integer',
+        'diakui_pada' => 'datetime',
     ];
 
     /**

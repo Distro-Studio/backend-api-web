@@ -61,6 +61,9 @@ return [
 
     'frontend_url' => env('FRONTEND_URL', 'http://localhost:3000'),
 
+    // Alamat aplikasi mobile karyawan, dipakai di email akun
+    'mobile_url' => rtrim(env('MOBILE_URL', 'https://192.168.0.20:4443'), '/'),
+
     'asset_url' => env('ASSET_URL'),
 
     /*

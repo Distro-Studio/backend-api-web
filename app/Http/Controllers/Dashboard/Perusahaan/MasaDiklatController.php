@@ -3,9 +3,8 @@
 namespace App\Http\Controllers\Dashboard\Perusahaan;
 
 use App\Exports\Perusahaan\MasaDiklatExport;
-use App\Models\DataKaryawan;
 use Illuminate\Http\Request;
-use App\Models\PesertaDiklat;
+use App\Services\LaporanDiklat;
 use Illuminate\Http\Response;
 use Illuminate\Support\Facades\Log;
 use App\Http\Controllers\Controller;
@@ -26,29 +25,8 @@ class MasaDiklatController extends Controller
             $isSuperAdmin = $loggedInUser->id == 1 || $loggedInUser->nama == 'Super Admin';
 
             $limit = $request->input('limit', 10);
-            $karyawan = DataKaryawan::where('id', '!=', 1)
-                ->whereHas('users', function ($query) {
-                    $query->where('status_aktif', 2);
-                })
-                ->orderBy('nik', 'asc');
-            $filters = $request->all();
-
-            if (isset($filters['less_than'])) {
-                $karyawan->where('masa_diklat', '<=', $filters['less_than']);
-            }
-
-            if (isset($filters['more_than'])) {
-                $karyawan->where('masa_diklat', '>', $filters['more_than']);
-            }
-
-            if (isset($filters['search'])) {
-                $searchTerm = '%' . $filters['search'] . '%';
-                $karyawan->where(function ($query) use ($searchTerm) {
-                    $query->whereHas('users', function ($query) use ($searchTerm) {
-                        $query->where('nama', 'like', $searchTerm);
-                    })->orWhere('nik', 'like', $searchTerm);
-                });
-            }
+            $laporan = new LaporanDiklat($request->all());
+            $karyawan = $laporan->karyawan();
 
             if ($limit == 0) {
                 $dataKaryawan = $karyawan->get();
@@ -80,15 +58,11 @@ class MasaDiklatController extends Controller
                 ], Response::HTTP_NOT_FOUND);
             }
 
-            $baseUrl = env('STORAGE_SERVER_DOMAIN');
-            $formattedData = $dataKaryawan->map(function ($karyawan) use ($isSuperAdmin, $baseUrl) {
+            $baseUrl = config('storage_server.public_url');
+            $diklatPerUser = $laporan->diklatPerUser($dataKaryawan->pluck('user_id'));
+            $formattedData = $dataKaryawan->map(function ($karyawan) use ($isSuperAdmin, $baseUrl, $diklatPerUser) {
                 $role = $karyawan->users->roles->first();
-                $joinedDiklat = PesertaDiklat::with('diklats')
-                    ->where('peserta', $karyawan->user_id)
-                    ->get()
-                    ->filter(function ($peserta) {
-                        return $peserta->diklats !== null;
-                    })
+                $joinedDiklat = $diklatPerUser->get($karyawan->user_id, collect())
                     ->map(function ($peserta) {
                         return [
                             'id' => $peserta->diklats->id,
@@ -151,7 +125,8 @@ class MasaDiklatController extends Controller
                     'gelar_belakang' => $karyawan->gelar_belakang,
                     'no_hp' => $karyawan->no_hp,
                     'jenis_kelamin' => $karyawan->jenis_kelamin,
-                    'masa_diklat' => $karyawan->masa_diklat,
+                    'unit_kerja' => $karyawan->unit_kerjas,
+                    'masa_diklat' => (int) $karyawan->jam_periode ?: null,
                     'joined_diklat' => $joinedDiklat,
                     'total_diklat' => $joinedDiklat->count(),
                     'created_at' => $karyawan->created_at,

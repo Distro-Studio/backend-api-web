@@ -15,8 +15,22 @@ class Pengumuman extends Model
     protected $casts = [
         'id' => 'integer',
         'user_id' => 'array',
-        'is_read' => 'integer'
+        'is_read' => 'integer',
+        'push_dikirim_pada' => 'datetime',
     ];
+
+    /** Belum pernah dikirim, dan hari ini berada dalam masa tayang. */
+    public function scopeSiapDikirim($query)
+    {
+        $hariIni = now('Asia/Jakarta')->format('Y-m-d');
+
+        return $query->whereNull('push_dikirim_pada')->where('tgl_mulai', '<=', $hariIni)->where('tgl_berakhir', '>=', $hariIni);
+    }
+
+    public function pembaca()
+    {
+        return $this->belongsToMany(User::class, 'pengumuman_dibacas', 'pengumuman_id', 'user_id')->withTimestamps();
+    }
 
     /**
      * Get the users that owns the Pengumuman

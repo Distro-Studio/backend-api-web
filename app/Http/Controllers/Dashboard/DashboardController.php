@@ -358,7 +358,7 @@ class DashboardController extends Controller
             return response()->json(new WithoutDataResource(Response::HTTP_NOT_FOUND, 'Tidak ada data lembur untuk hari ini.'), Response::HTTP_NOT_FOUND);
         }
 
-        $baseUrl = env('STORAGE_SERVER_DOMAIN');
+        $baseUrl = config('storage_server.public_url');
         $formattedData = $dataLembur->map(function ($lembur) use ($baseUrl) {
             return [
                 'id' => $lembur->users->data_karyawan_id,

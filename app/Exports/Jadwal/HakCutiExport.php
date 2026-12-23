@@ -2,8 +2,8 @@
 
 namespace App\Exports\Jadwal;
 
-use App\Models\Cuti;
 use App\Models\HakCuti;
+use App\Services\HakCutiService;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
 use Maatwebsite\Excel\Concerns\Exportable;
@@ -219,47 +219,11 @@ class HakCutiExport implements FromCollection, WithHeadings, WithMapping
             $endDate = Carbon::now()->endOfYear();
         }
 
-        // compute used quota by summing durations of approved cuti within range
-        $hakcutiid = null;
-
-        if (isset($this->filters['tipe_cuti'])) {
-            $hakcutiid = $this->filters['tipe_cuti'];
-        } else {
-            $hakcutiid = $hakCuti->tipe_cuti_id;
-        }
-
+        $tipeCuti = $hakCuti->tipe_cutis;
         $userId = $hakCuti->data_karyawans->user_id ?? null;
-
-        $usedQuota = Cuti::query()
-            ->where('tipe_cuti_id', $hakcutiid)
-            ->where('verifikator_2', 1)
-            ->join('users', 'cutis.user_id', '=', 'users.id')
-            ->join('data_karyawans', 'users.id', '=', 'data_karyawans.user_id')
-            ->when($startDate && $endDate, function ($q) use ($startDate, $endDate) {
-                $q->whereRaw("
-                    STR_TO_DATE(tgl_from, '%d-%m-%Y') <= ?
-                    AND STR_TO_DATE(tgl_to, '%d-%m-%Y') >= ?
-                ", [$endDate, $startDate]);
-            })->where('users.id', $userId)->orderBy('tgl_from', 'asc')->get();
-
-        // $usedQuota = Cuti::where('tipe_cuti_id', $hakcutiid)
-        //     // ->where('verifikator_1', 1)
-        //     ->where('')
-        //     ->where('verifikator_2', 1)
-        //     // ->where(function ($query) use ($startDate, $endDate) {
-        //     //     $query->whereBetween(DB::raw("STR_TO_DATE(tgl_from, '%d-%m-%Y')"), [$startDate, $endDate])
-        //     //         ->orWhereBetween(DB::raw("STR_TO_DATE(tgl_to, '%d-%m-%Y')"), [$startDate, $endDate]);
-        //     // })
-        //     ->when($startDate && $endDate, function ($query) use ($startDate, $endDate) {
-        //         $query->whereRaw("
-        //             STR_TO_DATE(tgl_from, '%d-%m-%Y') <= ?
-        //             AND STR_TO_DATE(tgl_to, '%d-%m-%Y') >= ?
-        //         ", [$endDate, $startDate]);
-        //     })
-        //     ->sum('durasi');
-
-        $kuota = $hakCuti->tipe_cutis->kuota ?? 0;
-        $remaining = $kuota - count($usedQuota);
+        $ringkasan = $tipeCuti && $userId
+            ? app(HakCutiService::class)->ringkasan($hakCuti, $userId, $tipeCuti, $startDate, $endDate)
+            : ['kuota' => $hakCuti->kuota, 'used_kuota' => 0, 'sisa_kuota' => $hakCuti->kuota];
 
         return [
             $no++,
@@ -267,9 +231,9 @@ class HakCutiExport implements FromCollection, WithHeadings, WithMapping
             $hakCuti->data_karyawans->nik ?? 'N/A',
             $hakCuti->tipe_cutis->nama ?? 'N/A',
             // $hakCuti->tipe_cutis->nama ?? 'N/A',
-            $kuota ?? '0',
-            count($usedQuota) ?? '0',
-            $remaining ?? '0',
+            $ringkasan['kuota'],
+            $ringkasan['used_kuota'],
+            $ringkasan['sisa_kuota'],
             // $hakCuti->tipe_cutis->cuti_administratif ? 'Ya' : 'Tidak',
             // $hakCuti->tipe_cutis->is_unlimited ? 'Ya' : 'Tidak',
             Carbon::parse($hakCuti->created_at)->format('d-m-Y H:i:s'),

@@ -9,9 +9,10 @@ use App\Models\Berkas;
 use App\Models\Diklat;
 use App\Models\Notifikasi;
 use Illuminate\Support\Str;
-use App\Models\DataKaryawan;
 use Illuminate\Http\Request;
 use App\Models\PesertaDiklat;
+use App\Services\DiklatService;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Http\Response;
 use App\Models\ModulVerifikasi;
 use App\Models\RelasiVerifikasi;
@@ -72,7 +73,7 @@ class DiklatController extends Controller
             } else {
                 // Filter hanya user_id yang termasuk dalam user_diverifikasi
                 $diklat->whereHas('peserta_diklat', function ($query) use ($userDivVerifiedIds) {
-                    $query->whereIn('id', $userDivVerifiedIds);
+                    $query->whereIn('peserta', $userDivVerifiedIds);
                 });
             }
         }
@@ -142,7 +143,7 @@ class DiklatController extends Controller
         }
 
         // Format data untuk output
-        $baseUrl = env('STORAGE_SERVER_DOMAIN');
+        $baseUrl = config('storage_server.public_url');
         $formattedData = $dataDiklat->map(function ($diklat) use ($baseUrl) {
             $pesertaList = $diklat->peserta_diklat->map(function ($peserta) {
                 return [
@@ -258,7 +259,7 @@ class DiklatController extends Controller
         $userDivVerifiedIds = [];
         if (!$isSuperAdmin) {
             $relasi = RelasiVerifikasi::where('verifikator', $userId)
-                ->where('modul_verifikasi', 5)
+                ->where('modul_verifikasi', 6)
                 ->first();
 
             if ($relasi) {
@@ -280,7 +281,7 @@ class DiklatController extends Controller
             } else {
                 // Filter hanya user_id yang termasuk dalam user_diverifikasi
                 $diklat->whereHas('peserta_diklat', function ($query) use ($userDivVerifiedIds) {
-                    $query->whereIn('id', $userDivVerifiedIds);
+                    $query->whereIn('peserta', $userDivVerifiedIds);
                 });
             }
         }
@@ -350,7 +351,7 @@ class DiklatController extends Controller
         }
 
         // Format data untuk output
-        $baseUrl = "https://192.168.0.20/RskiSistem24/file-storage/public";
+        $baseUrl = config('storage_server.public_url');
         $formattedData = $dataDiklat->map(function ($diklat) use ($baseUrl) {
             $pesertaList = $diklat->peserta_diklat->map(function ($peserta) {
                 return [
@@ -657,7 +658,7 @@ class DiklatController extends Controller
                 'dokumen_eksternal' => $gambarId,
                 'nama' => $data['nama'],
                 'kategori_diklat_id' => 2,
-                'status_diklat_id' => 4,
+                'status_diklat_id' => 6, // dibuat admin, jadi langsung final
                 'deskripsi' => $data['deskripsi'],
                 'kuota' => 1,
                 'total_peserta' => 1,
@@ -668,7 +669,8 @@ class DiklatController extends Controller
                 'durasi' => $durasi,
                 'lokasi' => $data['lokasi'],
                 'verifikator_1' => $verifikatorId,
-                'verifikator_2' => $verifikatorId
+                'verifikator_2' => $verifikatorId,
+                'verifikator_3' => $verifikatorId,
             ]);
 
             PesertaDiklat::create([
@@ -677,7 +679,7 @@ class DiklatController extends Controller
             ]);
 
             // Update masa_diklat karyawan
-            $this->increaseMasaDiklat($data['user_id'], $durasi);
+            app(DiklatService::class)->akui($diklat, (int) $data['user_id']);
 
             $user = User::find($data['user_id']);
             if (!$user) {
@@ -722,7 +724,7 @@ class DiklatController extends Controller
         }
 
         // Ambil path untuk gambar dan dokumen eksternal
-        $baseUrl = "https://192.168.0.20/RskiSistem24/file-storage/public"; // Ganti dengan URL domain Anda
+        $baseUrl = config('storage_server.public_url'); // Ganti dengan URL domain Anda
 
         $gambarUrl = null;
         if ($diklat->gambar) {
@@ -743,7 +745,7 @@ class DiklatController extends Controller
         }
 
         // Format the data for the response
-        $baseUrl = env('STORAGE_SERVER_DOMAIN');
+        $baseUrl = config('storage_server.public_url');
         $detailDiklat = [
             'id' => $diklat->id,
             'nama' => $diklat->nama,
@@ -915,16 +917,7 @@ class DiklatController extends Controller
                 $tglMulaiFormatted = $tglMulai->format('Y-m-d 00:00:00');
                 $tglSelesaiFormatted = $tglSelesai->format('Y-m-d 00:00:00');
 
-                // Loop through each participant and adjust their masa_diklat
-                $pesertaDiklats = $diklat->peserta_diklat;
-                foreach ($pesertaDiklats as $peserta) {
-                    $dataKaryawan = DataKaryawan::where('user_id', $peserta->peserta)->first();
-                    if ($dataKaryawan) {
-                        $currentMasaDiklat = $dataKaryawan->masa_diklat ?? 0;
-                        $dataKaryawan->masa_diklat = max(0, $currentMasaDiklat - $diklat->durasi) + $durasi;
-                        $dataKaryawan->save();
-                    }
-                }
+                app(DiklatService::class)->ubahDurasi($diklat, $durasi);
 
                 // Update diklat's duration
                 $diklat->durasi = $durasi;
@@ -941,7 +934,9 @@ class DiklatController extends Controller
 
             // Menghapus peserta yang tidak ada dalam array baru
             if (!empty($removedUsers)) {
-                $this->decreaseDiklatDurationForRemovedUsers($diklat->id, $newUsers, $diklat->durasi);
+                foreach ($removedUsers as $userId) {
+                    app(DiklatService::class)->batalkan($diklat, $userId);
+                }
                 PesertaDiklat::where('diklat_id', $diklat->id)
                     ->whereIn('peserta', $removedUsers)
                     ->delete();
@@ -953,9 +948,6 @@ class DiklatController extends Controller
                     'diklat_id' => $diklat->id,
                     'peserta'   => $userId,
                 ]);
-
-                // Menambahkan masa diklat untuk peserta baru
-                $this->increaseMasaDiklat($userId, $diklat->durasi);
             }
 
             $diklat->update([
@@ -1082,16 +1074,7 @@ class DiklatController extends Controller
                 $tglMulaiFormatted = $tglMulai->format('Y-m-d 00:00:00');
                 $tglSelesaiFormatted = $tglSelesai->format('Y-m-d 00:00:00');
 
-                // Loop through each participant and adjust their masa_diklat
-                $pesertaDiklats = $diklat->peserta_diklat;
-                foreach ($pesertaDiklats as $peserta) {
-                    $dataKaryawan = DataKaryawan::where('user_id', $peserta->peserta)->first();
-                    if ($dataKaryawan) {
-                        $currentMasaDiklat = $dataKaryawan->masa_diklat ?? 0;
-                        $dataKaryawan->masa_diklat = max(0, $currentMasaDiklat - $diklat->durasi) + $durasi;
-                        $dataKaryawan->save();
-                    }
-                }
+                app(DiklatService::class)->ubahDurasi($diklat, $durasi);
 
                 // Update diklat's duration
                 $diklat->durasi = $durasi;
@@ -1111,24 +1094,7 @@ class DiklatController extends Controller
                 'verifikator_2'     => $verifikatorId,
             ]);
 
-            // Perbarui peserta jika berbeda dari sebelumnya
-            $existing = PesertaDiklat::where('diklat_id', $diklat->id)->pluck('peserta')->first();
-            // $newUserId = $data['user_id'];
-            // if ($existing !== $newUserId) {
-            //     // ⬇️ Kurangi durasi dari peserta sebelumnya
-            //     $this->decreaseDiklatDurationForRemovedUsers($diklat->id, [$newUserId], $durasi);
-
-            //     PesertaDiklat::where('diklat_id', $diklat->id)->delete();
-
-            //     PesertaDiklat::create([
-            //         'diklat_id' => $diklat->id,
-            //         'peserta'   => $data['user_id'],
-            //     ]);
-
-            //     // Update masa_diklat karyawan
-            //     $this->increaseMasaDiklat($data['user_id'], $durasi);
-            // }
-
+            $existing = PesertaDiklat::where('diklat_id', $diklat->id)->value('peserta');
             $user = User::find($existing);
 
             DB::commit();
@@ -1174,13 +1140,7 @@ class DiklatController extends Controller
 
             // 3. Hapus peserta dari diklat dan kurangi masa diklat mereka
             foreach ($pesertaDiklats as $peserta) {
-                $dataKaryawan = DataKaryawan::where('user_id', $peserta->peserta)->first();
-                if ($dataKaryawan) {
-                    // Mengurangi masa diklat peserta
-                    $currentMasaDiklat = $dataKaryawan->masa_diklat ?? 0;
-                    $dataKaryawan->masa_diklat = max(0, $currentMasaDiklat - $diklat->durasi);
-                    $dataKaryawan->save();
-                }
+                app(DiklatService::class)->batalkan($diklat, $peserta->peserta);
             }
 
             // 4. Hapus peserta dari diklat
@@ -1234,13 +1194,7 @@ class DiklatController extends Controller
 
             // 3. Hapus peserta dari diklat dan kurangi masa diklat mereka
             foreach ($pesertaDiklats as $peserta) {
-                $dataKaryawan = DataKaryawan::where('user_id', $peserta->peserta)->first();
-                if ($dataKaryawan) {
-                    // Mengurangi masa diklat peserta
-                    $currentMasaDiklat = $dataKaryawan->masa_diklat ?? 0;
-                    $dataKaryawan->masa_diklat = max(0, $currentMasaDiklat - $diklat->durasi);
-                    $dataKaryawan->save();
-                }
+                app(DiklatService::class)->batalkan($diklat, $peserta->peserta);
             }
 
             // 4. Hapus peserta dari diklat
@@ -1287,7 +1241,7 @@ class DiklatController extends Controller
         }
 
         $diklatCount = Diklat::where('kategori_diklat_id', 1)
-            ->whereBetween('tgl_mulai', [$tgl_mulai, $tgl_selesai])
+            ->mulaiAntara($startDate, $endDate)
             ->count();
         
         if ($diklatCount === 0) {
@@ -1321,7 +1275,7 @@ class DiklatController extends Controller
         }
 
         $diklatCount = Diklat::where('kategori_diklat_id', 2)
-            ->whereBetween('tgl_mulai', [$tgl_mulai, $tgl_selesai])
+            ->mulaiAntara($startDate, $endDate)
             ->count();
         
         if ($diklatCount === 0) {
@@ -1357,7 +1311,7 @@ class DiklatController extends Controller
             if (!$relasiVerifikasi) {
                 return response()->json([
                     'status' => Response::HTTP_NOT_FOUND,
-                    'message' => "Anda tidak memiliki hak akses untuk verifikasi diklat internal tahap 1 dengan modul '{$relasiVerifikasi->modul_verifikasis->label}'.",
+                    'message' => "Anda tidak memiliki hak akses untuk verifikasi diklat internal tahap 1.",
                     'relasi_verifikasi' => null,
                 ], Response::HTTP_NOT_FOUND);
             }
@@ -1453,7 +1407,7 @@ class DiklatController extends Controller
             if (!$relasiVerifikasi) {
                 return response()->json([
                     'status' => Response::HTTP_NOT_FOUND,
-                    'message' => "Anda tidak memiliki hak akses untuk verifikasi diklat internal tahap 2 dengan modul '{$relasiVerifikasi->modul_verifikasis->label}'.",
+                    'message' => "Anda tidak memiliki hak akses untuk verifikasi diklat internal tahap 2.",
                     'relasi_verifikasi' => null,
                 ], Response::HTTP_NOT_FOUND);
             }
@@ -1486,38 +1440,6 @@ class DiklatController extends Controller
                 $diklat->verifikator_2 = $verifikatorId;
                 $diklat->alasan = null;
                 $diklat->save();
-
-                // Update masa diklat karyawan
-                // $pesertaDiklat = PesertaDiklat::where('diklat_id', $diklatId)->pluck('peserta');
-                // if ($pesertaDiklat->isNotEmpty()) {
-                //     foreach ($pesertaDiklat as $userId) {
-                //         $dataKaryawan = DataKaryawan::where('user_id', $userId)->first();
-                //         if ($dataKaryawan) {
-                //             // Ambil daftar diklat ID untuk user
-                //             $diklatIds = PesertaDiklat::where('peserta', $userId)->pluck('diklat_id');
-                //             if ($diklatIds->isNotEmpty()) { // Pastikan diklatIds tidak kosong
-                //                 Log::info("| Diklat | - User ID {$userId} memiliki {$diklatIds->count()} diklat.");
-
-                //                 // Hitung total durasi
-                //                 $totalDurasi = Diklat::whereIn('id', $diklatIds)
-                //                     ->where('status_diklat_id', 4) // Hanya diklat dengan status 'Disetujui'
-                //                     ->sum('durasi');
-                //                 Log::info("| Diklat | - Total masa diklat untuk user ID {$userId} adalah {$totalDurasi} jam.");
-
-                //                 // Update masa_diklat
-                //                 $dataKaryawan->masa_diklat = $totalDurasi;
-                //                 $dataKaryawan->save();
-                //             } else {
-                //                 Log::info("| Diklat | - User ID {$userId} tidak memiliki diklat terkait.");
-                //             }
-                //         } else {
-                //             Log::error("Data karyawan dengan user_id {$userId} tidak ditemukan saat mencoba update masa diklat untuk diklat ID {$diklat->id}.");
-                //         }
-                //     }
-                //     Log::info("Proses update masa diklat selesai untuk diklat ID {$diklat->id} dengan jumlah peserta {$pesertaDiklat->count()}.");
-                // } else {
-                //     Log::info("Tidak ada peserta untuk diklat ID {$diklat->id} saat melakukan update masa diklat.");
-                // }
 
                 $totalPeserta = PesertaDiklat::where('diklat_id', $diklat->id)->pluck('peserta');
                 $users = User::whereIn('id', $totalPeserta)->get();
@@ -1584,7 +1506,7 @@ class DiklatController extends Controller
             if (!$relasiVerifikasi) {
                 return response()->json([
                     'status' => Response::HTTP_NOT_FOUND,
-                    'message' => "Anda tidak memiliki hak akses untuk verifikasi diklat internal tahap 3 dengan modul '{$relasiVerifikasi->modul_verifikasis->label}'.",
+                    'message' => "Anda tidak memiliki hak akses untuk verifikasi diklat internal tahap 3.",
                     'relasi_verifikasi' => null,
                 ], Response::HTTP_NOT_FOUND);
             }
@@ -1614,41 +1536,9 @@ class DiklatController extends Controller
         if ($request->has('verifikasi_ketiga_disetujui') && $request->verifikasi_ketiga_disetujui == 1) {
             if ($status_diklat_id == 4) {
                 $diklat->status_diklat_id = 6;
-                $diklat->verifikator_2 = $verifikatorId;
+                $diklat->verifikator_3 = $verifikatorId;
                 $diklat->alasan = null;
                 $diklat->save();
-
-                // Update masa diklat karyawan
-                // $pesertaDiklat = PesertaDiklat::where('diklat_id', $diklatId)->pluck('peserta');
-                // if ($pesertaDiklat->isNotEmpty()) {
-                //     foreach ($pesertaDiklat as $userId) {
-                //         $dataKaryawan = DataKaryawan::where('user_id', $userId)->first();
-                //         if ($dataKaryawan) {
-                //             // Ambil daftar diklat ID untuk user
-                //             $diklatIds = PesertaDiklat::where('peserta', $userId)->pluck('diklat_id');
-                //             if ($diklatIds->isNotEmpty()) { // Pastikan diklatIds tidak kosong
-                //                 Log::info("| Diklat | - User ID {$userId} memiliki {$diklatIds->count()} diklat.");
-
-                //                 // Hitung total durasi
-                //                 $totalDurasi = Diklat::whereIn('id', $diklatIds)
-                //                     ->where('status_diklat_id', 4) // Hanya diklat dengan status 'Disetujui'
-                //                     ->sum('durasi');
-                //                 Log::info("| Diklat | - Total masa diklat untuk user ID {$userId} adalah {$totalDurasi} jam.");
-
-                //                 // Update masa_diklat
-                //                 $dataKaryawan->masa_diklat = $totalDurasi;
-                //                 $dataKaryawan->save();
-                //             } else {
-                //                 Log::info("| Diklat | - User ID {$userId} tidak memiliki diklat terkait.");
-                //             }
-                //         } else {
-                //             Log::error("Data karyawan dengan user_id {$userId} tidak ditemukan saat mencoba update masa diklat untuk diklat ID {$diklat->id}.");
-                //         }
-                //     }
-                //     Log::info("Proses update masa diklat selesai untuk diklat ID {$diklat->id} dengan jumlah peserta {$pesertaDiklat->count()}.");
-                // } else {
-                //     Log::info("Tidak ada peserta untuk diklat ID {$diklat->id} saat melakukan update masa diklat.");
-                // }
 
                 $totalPeserta = PesertaDiklat::where('diklat_id', $diklat->id)->pluck('peserta');
                 $users = User::whereIn('id', $totalPeserta)->get();
@@ -1670,7 +1560,7 @@ class DiklatController extends Controller
             // Jika status_diklat_id = 4, maka bisa ditolak
             if ($status_diklat_id == 4) {
                 $diklat->status_diklat_id = 7;
-                $diklat->verifikator_2 = $verifikatorId;
+                $diklat->verifikator_3 = $verifikatorId;
                 $diklat->alasan = $request->input('alasan');
                 $diklat->save();
 
@@ -1716,7 +1606,7 @@ class DiklatController extends Controller
             if (!$relasiVerifikasi) {
                 return response()->json([
                     'status' => Response::HTTP_NOT_FOUND,
-                    'message' => "Anda tidak memiliki hak akses untuk verifikasi diklat eksternal dengan modul '{$relasiVerifikasi->modul_verifikasis->label}'.",
+                    'message' => "Anda tidak memiliki hak akses untuk verifikasi diklat eksternal.",
                     'relasi_verifikasi' => null,
                 ], Response::HTTP_NOT_FOUND);
             }
@@ -1767,7 +1657,7 @@ class DiklatController extends Controller
         } elseif ($request->has('verifikasi_pertama_ditolak') && $request->verifikasi_pertama_ditolak == 1) {
             if ($status_diklat_id == 1) {
                 $diklat->status_diklat_id = 3;
-                $diklat->verifikator_2 = Auth::id();
+                $diklat->verifikator_1 = Auth::id();
                 $diklat->alasan = $request->input('alasan');
                 $diklat->save();
 
@@ -1815,7 +1705,7 @@ class DiklatController extends Controller
             if (!$relasiVerifikasi) {
                 return response()->json([
                     'status' => Response::HTTP_NOT_FOUND,
-                    'message' => "Anda tidak memiliki hak akses untuk verifikasi diklat eksternal tahap 2 dengan modul '{$relasiVerifikasi->modul_verifikasis->label}'.",
+                    'message' => "Anda tidak memiliki hak akses untuk verifikasi diklat eksternal tahap 2.",
                     'relasi_verifikasi' => null,
                 ], Response::HTTP_NOT_FOUND);
             }
@@ -1848,37 +1738,6 @@ class DiklatController extends Controller
                 $diklat->verifikator_2 = $verifikatorId;
                 $diklat->alasan = null;
                 $diklat->save();
-
-                // Update masa diklat karyawan
-                $pesertaDiklat = PesertaDiklat::where('diklat_id', $diklatId)->pluck('peserta');
-                if ($pesertaDiklat->isNotEmpty()) {
-                    foreach ($pesertaDiklat as $userId) {
-                        $dataKaryawan = DataKaryawan::where('user_id', $userId)->first();
-                        if ($dataKaryawan) {
-                            // Ambil daftar diklat ID untuk user
-                            $diklatIds = PesertaDiklat::where('peserta', $userId)->pluck('diklat_id');
-                            if ($diklatIds->isNotEmpty()) {
-                                Log::info("| Diklat | - User ID {$userId} memiliki {$diklatIds->count()} diklat.");
-
-                                // Hitung total durasi
-                                $totalDurasi = Diklat::whereIn('id', $diklatIds)
-                                    ->where('status_diklat_id', 4)
-                                    ->sum('durasi');
-                                Log::info("| Diklat | - Total masa diklat untuk user ID {$userId} adalah {$totalDurasi} jam.");
-
-                                $dataKaryawan->masa_diklat = $totalDurasi;
-                                $dataKaryawan->save();
-                            } else {
-                                Log::info("| Diklat | - User ID {$userId} tidak memiliki diklat terkait.");
-                            }
-                        } else {
-                            Log::error("Data karyawan dengan user_id {$userId} tidak ditemukan saat mencoba update masa diklat untuk diklat ID {$diklat->id}.");
-                        }
-                    }
-                    Log::info("Proses update masa diklat selesai untuk diklat ID {$diklat->id} dengan jumlah peserta {$pesertaDiklat->count()}.");
-                } else {
-                    Log::info("Tidak ada peserta untuk diklat ID {$diklat->id} saat melakukan update masa diklat.");
-                }
 
                 $totalPeserta = PesertaDiklat::where('diklat_id', $diklat->id)->pluck('peserta');
                 $users = User::whereIn('id', $totalPeserta)->get();
@@ -1946,7 +1805,7 @@ class DiklatController extends Controller
             if (!$relasiVerifikasi) {
                 return response()->json([
                     'status' => Response::HTTP_NOT_FOUND,
-                    'message' => "Anda tidak memiliki hak akses untuk verifikasi diklat eksternal tahap 3 dengan modul '{$relasiVerifikasi->modul_verifikasis->label}'.",
+                    'message' => "Anda tidak memiliki hak akses untuk verifikasi diklat eksternal tahap 3.",
                     'relasi_verifikasi' => null,
                 ], Response::HTTP_NOT_FOUND);
             }
@@ -1976,39 +1835,13 @@ class DiklatController extends Controller
         if ($request->has('verifikasi_ketiga_disetujui') && $request->verifikasi_ketiga_disetujui == 1) {
             if ($status_diklat_id == 4) {
                 $diklat->status_diklat_id = 6;
-                $diklat->verifikator_2 = $verifikatorId;
+                $diklat->verifikator_3 = $verifikatorId;
                 $diklat->alasan = null;
                 $diklat->save();
 
-                // Update masa diklat karyawan
-                $pesertaDiklat = PesertaDiklat::where('diklat_id', $diklatId)->pluck('peserta');
-                if ($pesertaDiklat->isNotEmpty()) {
-                    foreach ($pesertaDiklat as $userId) {
-                        $dataKaryawan = DataKaryawan::where('user_id', $userId)->first();
-                        if ($dataKaryawan) {
-                            // Ambil daftar diklat ID untuk user
-                            $diklatIds = PesertaDiklat::where('peserta', $userId)->pluck('diklat_id');
-                            if ($diklatIds->isNotEmpty()) {
-                                Log::info("| Diklat | - User ID {$userId} memiliki {$diklatIds->count()} diklat.");
-
-                                // Hitung total durasi
-                                $totalDurasi = Diklat::whereIn('id', $diklatIds)
-                                    ->where('status_diklat_id', 4)
-                                    ->sum('durasi');
-                                Log::info("| Diklat | - Total masa diklat untuk user ID {$userId} adalah {$totalDurasi} jam.");
-
-                                $dataKaryawan->masa_diklat = $totalDurasi;
-                                $dataKaryawan->save();
-                            } else {
-                                Log::info("| Diklat | - User ID {$userId} tidak memiliki diklat terkait.");
-                            }
-                        } else {
-                            Log::error("Data karyawan dengan user_id {$userId} tidak ditemukan saat mencoba update masa diklat untuk diklat ID {$diklat->id}.");
-                        }
-                    }
-                    Log::info("Proses update masa diklat selesai untuk diklat ID {$diklat->id} dengan jumlah peserta {$pesertaDiklat->count()}.");
-                } else {
-                    Log::info("Tidak ada peserta untuk diklat ID {$diklat->id} saat melakukan update masa diklat.");
+                // Tahap terakhir: baru di sini jam diklat eksternal diberikan
+                foreach (PesertaDiklat::where('diklat_id', $diklat->id)->pluck('peserta') as $userId) {
+                    app(DiklatService::class)->akui($diklat, $userId);
                 }
 
                 $totalPeserta = PesertaDiklat::where('diklat_id', $diklat->id)->pluck('peserta');
@@ -2031,9 +1864,14 @@ class DiklatController extends Controller
             // Jika status_diklat_id = 4, maka bisa ditolak
             if ($status_diklat_id == 4) {
                 $diklat->status_diklat_id = 7;
-                $diklat->verifikator_2 = $verifikatorId;
+                $diklat->verifikator_3 = $verifikatorId;
                 $diklat->alasan = $request->input('alasan');
                 $diklat->save();
+
+                // Diklat lama sudah mendapat jam sejak tahap 2
+                foreach (PesertaDiklat::where('diklat_id', $diklat->id)->pluck('peserta') as $userId) {
+                    app(DiklatService::class)->batalkan($diklat, $userId);
+                }
 
                 $totalPeserta = PesertaDiklat::where('diklat_id', $diklat->id)->pluck('peserta');
                 $users = User::whereIn('id', $totalPeserta)->get();
@@ -2080,17 +1918,7 @@ class DiklatController extends Controller
             return response()->json(new WithoutDataResource(Response::HTTP_NOT_FOUND, 'Data peserta diklat tidak ditemukan.'), Response::HTTP_NOT_FOUND);
         }
 
-        // Get masa diklat peserta yang dihapus
-        $durasi = $diklat->durasi;
-
-        // Mengirim array userId selain yang dihapus
-        $remainingUserIds = array_diff($peserta_diklat, [$userId]);
-
-        // Log untuk verifikasi user yang akan dikurangi masa diklatnya
-        Log::info('User ID yang tidak akan dikurangi masa diklat: ' . implode(', ', $remainingUserIds));
-
-        // Mengurangi masa diklat peserta yang tetap ada (bukan yang dihapus)
-        $this->decreaseDiklatDurationForRemovedUsers($diklatId, $remainingUserIds, $durasi);
+        app(DiklatService::class)->batalkan($diklat, (int) $userId);
 
         // Hapus peserta dari diklat
         $peserta_diklat = PesertaDiklat::where('diklat_id', $diklatId)->where('peserta', $userId);
@@ -2188,9 +2016,6 @@ class DiklatController extends Controller
 
                 $user = User::find($userId);
                 $addedNames[] = $user->nama;
-
-                // Tambahkan masa diklat untuk peserta yang baru ditambahkan
-                $this->increaseMasaDiklat($userId, $diklat->durasi);
             }
 
             $jumlahPesertaBaru = count($addedNames);
@@ -2215,65 +2040,6 @@ class DiklatController extends Controller
                 'status'  => Response::HTTP_INTERNAL_SERVER_ERROR,
                 'message' => 'Terjadi kesalahan pada sistem. Silakan coba lagi nanti atau hubungi SIM RS.',
             ], Response::HTTP_INTERNAL_SERVER_ERROR);
-        }
-    }
-
-    // Mengurangi masa diklat peserta saat edit diklat external jika peserta diganti
-    private function decreaseDiklatDurationForRemovedUsers(int $diklatId, array $newUserIds, int $durasi): void
-    {
-        $oldUserIds = DB::table('peserta_diklats')
-            ->where('diklat_id', $diklatId)
-            ->pluck('peserta')
-            ->toArray();
-
-        // Log Old User IDs
-        Log::info('Old User IDs: ' . implode(', ', $oldUserIds));
-        Log::info('New User IDs: ' . implode(', ', $newUserIds));
-
-        $removedUserIds = array_diff($oldUserIds, $newUserIds);
-
-        // Log Removed User IDs
-        Log::info('Removed User IDs: ' . implode(', ', $removedUserIds));
-
-        if (empty($removedUserIds)) return;
-
-        foreach ($removedUserIds as $userId) {
-            // Ambil masa_diklat saat ini
-            $current = DB::table('data_karyawans')
-                ->where('user_id', $userId)
-                ->value('masa_diklat');
-
-            if ($current === null) continue;
-
-            $newDuration = $current - $durasi;
-
-            if ($newDuration <= 0) {
-                DB::table('data_karyawans')
-                    ->where('user_id', $userId)
-                    ->update(['masa_diklat' => null]);
-            } else {
-                DB::table('data_karyawans')
-                    ->where('user_id', $userId)
-                    ->update(['masa_diklat' => $newDuration]);
-            }
-        }
-    }
-
-    // Menambahkan masa diklat
-    private function increaseMasaDiklat(int $userId, int $durasi): void
-    {
-        $current = DB::table('data_karyawans')
-            ->where('user_id', $userId)
-            ->value('masa_diklat');
-
-        if ($current === null) {
-            DB::table('data_karyawans')
-                ->where('user_id', $userId)
-                ->update(['masa_diklat' => $durasi]);
-        } else {
-            DB::table('data_karyawans')
-                ->where('user_id', $userId)
-                ->update(['masa_diklat' => $current + $durasi]);
         }
     }
 
@@ -2497,7 +2263,7 @@ class DiklatController extends Controller
             if (!$relasiVerifikasi) {
                 return response()->json([
                     'status' => Response::HTTP_NOT_FOUND,
-                    'message' => "Anda tidak memiliki hak akses untuk verifikasi diklat internal tahap publikasi sertifikat dengan modul '{$relasiVerifikasi->modul_verifikasis->label}'.",
+                    'message' => "Anda tidak memiliki hak akses untuk verifikasi diklat internal tahap publikasi sertifikat.",
                     'relasi_verifikasi' => null,
                 ], Response::HTTP_NOT_FOUND);
             }
@@ -2528,43 +2294,63 @@ class DiklatController extends Controller
         if ($diklat->status_diklat_id == 6) {
             // Pembuatan sertifikat untuk diklat internal
             if ($diklat->kategori_diklat_id == 1) {
-                $pesertaDiklat = PesertaDiklat::where('diklat_id', $diklatId)->pluck('peserta');
-                if ($pesertaDiklat->isNotEmpty()) {
-                    foreach ($pesertaDiklat as $userId) {
-                        $dataKaryawan = DataKaryawan::where('user_id', $userId)->first();
-                        if ($dataKaryawan) {
-                            $user = $dataKaryawan->users;
-                            // UploadCertificateJob::dispatch($diklat, $user)->onQueue('upload_certificate');
+                $terdaftar = PesertaDiklat::where('diklat_id', $diklat->id)->count();
+                if ($terdaftar === 0) {
+                    return response()->json(new WithoutDataResource(Response::HTTP_NOT_FOUND, "Tidak ada peserta untuk diklat '{$diklat->nama}'."), Response::HTTP_NOT_FOUND);
+                }
+
+                $layanan = app(DiklatService::class);
+                $hadir = $layanan->pesertaHadir($diklat);
+                if ($hadir->isEmpty()) {
+                    return response()->json(new WithoutDataResource(Response::HTTP_BAD_REQUEST, "Belum ada peserta yang tercatat hadir penuh pada diklat '{$diklat->nama}'. Lengkapi presensi diklat terlebih dahulu."), Response::HTTP_BAD_REQUEST);
+                }
+
+                // Dua klik bersamaan tidak boleh membuat sertifikat ganda
+                $kunci = Cache::lock("sertifikat-diklat-{$diklat->id}", 600);
+                if (!$kunci->get()) {
+                    return response()->json(new WithoutDataResource(Response::HTTP_CONFLICT, 'Sertifikat diklat ini sedang dibuat. Silakan tunggu beberapa saat.'), Response::HTTP_CONFLICT);
+                }
+
+                $dibuat = 0;
+                $gagal = [];
+                try {
+                    // Peserta yang jamnya sudah diakui berarti sudah punya sertifikat
+                    $belum = PesertaDiklat::where('diklat_id', $diklat->id)->whereIn('peserta', $hadir)->whereNull('jam_diakui')->pluck('peserta');
+                    foreach (User::whereIn('id', $belum)->get() as $user) {
+                        try {
                             GenerateCertificateHelper::generateCertificate($diklat, $user);
-                            Log::info("Sertifikat untuk Peserta Diklat Internal '{$diklat->nama}' dengan user_id {$userId} telah dibuat.");
-
-                            // Refactored: update masa_diklat saat generate sertifikat
-                            $diklatIds = PesertaDiklat::where('peserta', $userId)->pluck('diklat_id');
-                            if ($diklatIds->isNotEmpty()) {
-                                $dataKaryawan->masa_diklat = ($dataKaryawan->masa_diklat ?? 0) + $diklat->durasi;
-                                $dataKaryawan->save();
-
-                                Log::info("Masa diklat user_id {$userId} ditambahkan {$diklat->durasi} jam, total sekarang: {$dataKaryawan->masa_diklat} jam.");
-                            }
+                        } catch (\Exception $e) {
+                            $gagal[] = $user->nama;
+                            continue;
                         }
+                        $layanan->akui($diklat, $user->id);
+                        $this->createNotifikasiSertifikat($diklat, $user);
+                        $dibuat++;
                     }
+                } finally {
+                    $kunci->release();
+                }
+
+                if ($dibuat > 0) {
                     $diklat->certificate_published = 1;
                     $diklat->certificate_verified_by = Auth::id();
                     $diklat->save();
 
-                    $totalPeserta = PesertaDiklat::where('diklat_id', $diklat->id)->pluck('peserta');
-                    $users = User::whereIn('id', $totalPeserta)->get();
-                    foreach ($users as $user) {
-                        $this->createNotifikasiSertifikat($diklat, $user, 'Disetujui', false);
+                    if ($superAdmin = User::find(1)) {
+                        $this->createNotifikasiSertifikat($diklat, $superAdmin, true);
                     }
-
-                    // Kirim juga ke user_id = 1 (Super Admin)
-                    $superAdmin = User::find(1);
-                    $this->createNotifikasiSertifikat($diklat, $superAdmin, 'Disetujui', true);
-                    return response()->json(new WithoutDataResource(Response::HTTP_OK, "Sertifikat untuk Diklat '{$diklat->nama}' berhasil dibuat."), Response::HTTP_OK);
-                } else {
-                    return response()->json(new WithoutDataResource(Response::HTTP_NOT_FOUND, "Tidak ada peserta untuk diklat '{$diklat->nama}'."), Response::HTTP_NOT_FOUND);
                 }
+
+                if ($gagal) {
+                    return response()->json(new WithoutDataResource(Response::HTTP_INTERNAL_SERVER_ERROR, "{$dibuat} sertifikat berhasil dibuat, " . count($gagal) . ' gagal: ' . implode(', ', $gagal) . '. Silakan ulangi; yang sudah berhasil tidak dibuat dua kali.'), Response::HTTP_INTERNAL_SERVER_ERROR);
+                }
+
+                $tidakHadir = $terdaftar - $hadir->count();
+                $message = $dibuat === 0
+                    ? "Semua peserta diklat '{$diklat->nama}' yang hadir sudah memiliki sertifikat."
+                    : "Sertifikat untuk Diklat '{$diklat->nama}' berhasil dibuat untuk {$dibuat} peserta." . ($tidakHadir > 0 ? " {$tidakHadir} peserta tidak hadir penuh dan tidak mendapat sertifikat." : '');
+
+                return response()->json(new WithoutDataResource(Response::HTTP_OK, $message), Response::HTTP_OK);
             } else {
                 return response()->json(new WithoutDataResource(Response::HTTP_BAD_REQUEST, "Diklat '{$diklat->nama}' bukan kategori diklat internal yang membutuhkan sertifikat dari RSKI."), Response::HTTP_BAD_REQUEST);
             }
@@ -2577,7 +2363,7 @@ class DiklatController extends Controller
     {
         try {
             $message = $isSuperAdmin
-                ? "Notifikasi untuk Super Admin: Sertifikat karyawan '{$user->nama}' untuk Diklat '{$diklat->nama}' telah berhasil dibuat dan dipublikasikan."
+                ? "Notifikasi untuk Super Admin: Sertifikat peserta untuk Diklat '{$diklat->nama}' telah berhasil dibuat dan dipublikasikan."
                 : "'{$user->nama}', Sertifikat untuk Diklat '{$diklat->nama}' telah berhasil dibuat dan dipublikasikan.";
 
             // Buat notifikasi untuk user atau Super Admin

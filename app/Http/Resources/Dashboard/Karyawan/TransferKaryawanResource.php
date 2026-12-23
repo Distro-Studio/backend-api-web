@@ -72,7 +72,7 @@ class TransferKaryawanResource extends JsonResource
                         'file_id' => $user->foto_profiles->file_id,
                         'nama' => $user->foto_profiles->nama,
                         'nama_file' => $user->foto_profiles->nama_file,
-                        'path' => env('STORAGE_SERVER_DOMAIN') . $user->foto_profiles->path,
+                        'path' => config('storage_server.public_url') . $user->foto_profiles->path,
                         'ext' => $user->foto_profiles->ext,
                         'size' => $user->foto_profiles->size,
                     ] : null,

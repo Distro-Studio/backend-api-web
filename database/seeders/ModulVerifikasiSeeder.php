@@ -32,11 +32,11 @@ class ModulVerifikasiSeeder extends Seeder
             ],
             [
                 'label' => 'Diklat Internal',
-                'max_order' => 3
+                'max_order' => 4
             ],
             [
                 'label' => 'Diklat Eksternal',
-                'max_order' => 2
+                'max_order' => 3
             ]
         ];
 

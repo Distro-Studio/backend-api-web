@@ -20,6 +20,7 @@ class Penilaian extends Model
         'total_pertanyaan' => 'integer',
         'rata_rata' => 'integer',
         'pertanyaan_jawaban' => 'array',
+        'rekap_presensi' => 'array',
     ];
 
     /**

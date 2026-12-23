@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Dashboard;
 use Carbon\Carbon;
 use App\Models\User;
 use App\Models\Pengumuman;
+use App\Jobs\KirimPengumumanJob;
 use Illuminate\Http\Response;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -23,7 +24,7 @@ class PengumumanController extends Controller
         }
 
         // Ambil semua pengumuman dari database
-        $pengumuman = Pengumuman::orderBy('created_at', 'desc')->get();
+        $pengumuman = Pengumuman::withCount('pembaca')->orderBy('created_at', 'desc')->get();
         if ($pengumuman->isEmpty()) {
             return response()->json(new WithoutDataResource(Response::HTTP_NOT_FOUND, 'Tidak ada data pengumuman yang tersedia.'), Response::HTTP_NOT_FOUND);
         }
@@ -33,7 +34,10 @@ class PengumumanController extends Controller
                 'id' => $pengumuman->id,
                 'judul' => $pengumuman->judul,
                 'konten' => $pengumuman->konten,
+                'tipe' => $pengumuman->tipe,
                 'is_read' => $pengumuman->is_read,
+                'jumlah_dibaca' => $pengumuman->pembaca_count,
+                'push_dikirim_pada' => $pengumuman->push_dikirim_pada,
                 'tgl_mulai' => $pengumuman->tgl_mulai,
                 'tgl_berakhir' => $pengumuman->tgl_berakhir,
                 'created_at' => $pengumuman->created_at,
@@ -58,7 +62,7 @@ class PengumumanController extends Controller
         try {
             $tanggalMulai = Carbon::parse($request->tgl_mulai)->format('Y-m-d');
             $tanggalBerakhir = Carbon::parse($request->tgl_berakhir)->format('Y-m-d');
-            $userIds = $request->input('user_id', []);
+            $userIds = $this->penerima($request);
 
             $users = User::whereIn('id', $userIds)->get();
             $foundUserIds = $users->pluck('id')->toArray();
@@ -73,8 +77,9 @@ class PengumumanController extends Controller
                 ], Response::HTTP_BAD_REQUEST);
             }
 
-            Pengumuman::create([
+            $pengumuman = Pengumuman::create([
                 'user_id' => $userIds,
+                'tipe' => $request->input('tipe', 'tertutup'),
                 'judul' => $request->judul,
                 'konten' => $request->konten,
                 'tgl_mulai' => $tanggalMulai,
@@ -84,6 +89,9 @@ class PengumumanController extends Controller
             ]);
 
             DB::commit();
+
+            // Yang mulai tayang nanti dikirim oleh app:kirim-pengumuman pada tanggalnya
+            $this->kirim($pengumuman->id);
 
             return response()->json([
                 'status' => Response::HTTP_CREATED,
@@ -108,7 +116,7 @@ class PengumumanController extends Controller
             return response()->json(new WithoutDataResource(Response::HTTP_NOT_FOUND, 'Pengumuman tidak ditemukan.'), Response::HTTP_NOT_FOUND);
         }
 
-        $baseUrl = env('STORAGE_SERVER_DOMAIN');
+        $baseUrl = config('storage_server.public_url');
         $users = User::whereIn('id', $pengumuman->user_id)->get()->map(function ($user) use ($baseUrl) {
             return [
                 'id' => $user->id,
@@ -138,7 +146,10 @@ class PengumumanController extends Controller
             'user' => $users,
             'judul' => $pengumuman->judul,
             'konten' => $pengumuman->konten,
+            'tipe' => $pengumuman->tipe,
             'is_read' => $pengumuman->is_read,
+            'dibaca_oleh' => $pengumuman->pembaca()->pluck('users.id'),
+            'push_dikirim_pada' => $pengumuman->push_dikirim_pada,
             'tgl_mulai' => $pengumuman->tgl_mulai,
             'tgl_berakhir' => $pengumuman->tgl_berakhir,
             'created_at' => $pengumuman->created_at,
@@ -165,7 +176,7 @@ class PengumumanController extends Controller
         }
 
         $validatedData = $request->validated();
-        $userIds = $request->input('user_id', []);
+        $userIds = $this->penerima($request);
 
         // Cek apakah user_id yang diberikan valid
         $users = User::whereIn('id', $userIds)->get();
@@ -182,16 +193,33 @@ class PengumumanController extends Controller
 
         $pengumuman->update([
             'user_id' => $userIds,
+            'tipe' => $request->input('tipe', $pengumuman->tipe),
             'judul' => $validatedData['judul'],
             'konten' => $validatedData['konten'],
             'tgl_mulai' => Carbon::parse($validatedData['tgl_mulai'])->format('Y-m-d'),
             'tgl_berakhir' => Carbon::parse($validatedData['tgl_berakhir'])->format('Y-m-d'),
         ]);
 
+        $this->kirim($pengumuman->id);
+
         return response()->json([
             'status' => Response::HTTP_OK,
             'message' => "Pengumuman '{$pengumuman->judul}' berhasil diperbarui."
         ], Response::HTTP_OK);
+    }
+
+    /** Gagal mengantre tidak membatalkan pengumuman yang sudah tersimpan; scheduler akan mencobanya lagi. */
+    private function kirim(int $id): void
+    {
+        rescue(function () use ($id) {
+            KirimPengumumanJob::dispatch($id);
+        });
+    }
+
+    /** Pencarian penerima di mobile memakai JSON angka, jadi ID harus disimpan sebagai angka. */
+    private function penerima($request): array
+    {
+        return $request->input('tipe') === 'terbuka' ? [] : array_values(array_unique(array_map('intval', (array) $request->input('user_id', []))));
     }
 
     public function destroy(Pengumuman $pengumuman)

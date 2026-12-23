@@ -256,7 +256,7 @@ class DataTransferKaryawanController extends Controller
             return response()->json(new WithoutDataResource(Response::HTTP_NOT_FOUND, 'Data transfer karyawan tidak ditemukan.'), Response::HTTP_NOT_FOUND);
         }
 
-        $baseUrl = env('STORAGE_SERVER_DOMAIN');
+        $baseUrl = config('storage_server.public_url');
         $formattedData = $dataTransfer->map(function ($transfer) use ($baseUrl) {
             $user = $transfer->users;
             $data_karyawan = $user->data_karyawans;
@@ -298,7 +298,7 @@ class DataTransferKaryawanController extends Controller
                 'role_tujuan' => $transfer->role_tujuans,
                 'alasan' => $transfer->alasan,
                 'dokumen' => !empty($transfer->dokumen)
-                    ? "https://192.168.0.20/RskiSistem24/file-storage/public" . $transfer->dokumen
+                    ? config('storage_server.public_url') . $transfer->dokumen
                     : null,
                 'created_at' => $transfer->created_at,
                 'updated_at' => $transfer->updated_at

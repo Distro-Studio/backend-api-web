@@ -29,7 +29,7 @@ class AboutHospitalController extends Controller
                 return response()->json(new WithoutDataResource(Response::HTTP_NOT_FOUND, 'Data detail perusahaan RSKI tidak ditemukan.'), Response::HTTP_NOT_FOUND);
             }
 
-            $baseUrl = "https://192.168.0.20/RskiSistem24/file-storage/public";
+            $baseUrl = config('storage_server.public_url');
             $formattedData = [
                 'id' => $hospital->id,
                 'konten' => $hospital->konten,

@@ -18,10 +18,9 @@ class LemburJadwalExport implements FromCollection, WithHeadings, WithMapping
     {
         return Lembur::with([
             'users',
+            'jadwals.shifts',
             'users.data_karyawans.unit_kerjas',
             'jadwals',
-            'status_lemburs',
-            'kategori_kompensasis'
         ])->get();
     }
 
@@ -32,6 +31,9 @@ class LemburJadwalExport implements FromCollection, WithHeadings, WithMapping
             'nama',
             'jenis_karyawan',
             'shift',
+            'tipe_lembur',
+            'jam_mulai',
+            'jam_selesai',
             'tanggal_pengajuan',
             'tanggal_mulai',
             'tanggal_selesai',
@@ -47,7 +49,7 @@ class LemburJadwalExport implements FromCollection, WithHeadings, WithMapping
 
         $jenisKaryawan = $lembur->users->data_karyawans->unit_kerjas->jenis_karyawan ?? 'N/A';
 
-        if ($jenisKaryawan == 1) { // Shift
+        if ($jenisKaryawan == 1 && $lembur->tipe_lembur !== 'luar_jadwal') { // Shift
             $tgl_mulai = $lembur->jadwals
                 ? Carbon::parse($lembur->jadwals->tgl_mulai)->format('d-m-Y')
                 : 'N/A';
@@ -68,6 +70,9 @@ class LemburJadwalExport implements FromCollection, WithHeadings, WithMapping
             $lembur->users->nama,
             $jenisKaryawan == 1 ? 'Shift' : 'Non-Shift',
             $shift,
+            $lembur->tipe_lembur === 'luar_jadwal' ? 'Di luar jadwal' : 'Terjadwal',
+            $lembur->jam_mulai ?? 'N/A',
+            $lembur->jam_selesai ?? 'N/A',
             $lembur->tgl_pengajuan ?? 'N/A',
             $tgl_mulai,
             $tgl_selesai,

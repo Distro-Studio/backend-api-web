@@ -29,7 +29,8 @@ class UpdatePengumumanRequest extends FormRequest
             'konten' => 'required|string',
             'tgl_mulai' => 'required|string',
             'tgl_berakhir' => 'required|string',
-            'user_id' => 'required',
+            'tipe' => 'nullable|in:terbuka,tertutup',
+            'user_id' => 'required_unless:tipe,terbuka',
         ];
     }
 
@@ -40,7 +41,8 @@ class UpdatePengumumanRequest extends FormRequest
             'konten.required' => 'Konten pengumuman tidak diperbolehkan kosong.',
             'tgl_mulai.required' => 'Tanggal mulai pengumuman tidak diperbolehkan kosong.',
             'tgl_berakhir.required' => 'Tanggal berakhir pengumuman tidak diperbolehkan kosong.',
-            'user_id.required' => 'Anda harus memilih setidaknya satu karyawan untuk membuat pengumuman.',
+            'tipe.in' => 'Tipe pengumuman harus terbuka atau tertutup.',
+            'user_id.required_unless' => 'Anda harus memilih setidaknya satu karyawan untuk membuat pengumuman.',
         ];
     }
 

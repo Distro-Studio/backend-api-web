@@ -78,7 +78,7 @@ class UserResource extends JsonResource
                     'file_id' => $this->foto_profiles->file_id,
                     'nama' => $this->foto_profiles->nama,
                     'nama_file' => $this->foto_profiles->nama_file,
-                    'path' => env('STORAGE_SERVER_DOMAIN') . $this->foto_profiles->path,
+                    'path' => config('storage_server.public_url') . $this->foto_profiles->path,
                     'ext' => $this->foto_profiles->ext,
                     'size' => $this->foto_profiles->size,
                 ] : null,

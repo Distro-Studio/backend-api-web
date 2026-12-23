@@ -94,6 +94,11 @@ class Kernel extends ConsoleKernel
             ->timezone('Asia/Jakarta')
             ->dailyAt('00:00');
 
+        // Pengumuman yang tanggal mulainya hari ini
+        $schedule->command('app:kirim-pengumuman')
+            ->timezone('Asia/Jakarta')
+            ->dailyAt('07:00');
+
         // Backup DB
         $schedule->command('backup:clean')
             ->timezone('Asia/Jakarta')

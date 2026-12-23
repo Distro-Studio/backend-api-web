@@ -13,7 +13,7 @@ class StatusDiklatSeeder extends Seeder
      */
     public function run(): void
     {
-        $status = ['Menunggu Verifikasi', 'Verifikasi 1 Disetujui', 'Verifikasi 1 Ditolak', 'Verifikasi 2 Disetujui', 'Verifikasi 2 Ditolak'];
+        $status = ['Menunggu Verifikasi', 'Verifikasi 1 Disetujui', 'Verifikasi 1 Ditolak', 'Verifikasi 2 Disetujui', 'Verifikasi 2 Ditolak', 'Verifikasi 3 Disetujui', 'Verifikasi 3 Ditolak'];
         foreach ($status as $status) {
             DB::table('status_diklats')->insert([
                 'label' => $status,

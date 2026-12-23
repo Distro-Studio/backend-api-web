@@ -45,7 +45,7 @@ class Karyawan_BerkasController extends Controller
 
             // Ambil data user dari berkas yang pertama
             $user = $berkas->first()->users;
-            $baseUrl = "https://storage.sikarski.cloud";
+            $baseUrl = config('storage_server.public_url');
 
             // Format data berkas
             $formattedData = $berkas->map(function ($item) use ($baseUrl) {
@@ -69,7 +69,7 @@ class Karyawan_BerkasController extends Controller
                 ];
             });
 
-            $baseUrl = 'https://storage.sikarski.cloud';
+            $baseUrl = config('storage_server.public_url');
             return response()->json([
                 'status' => Response::HTTP_OK,
                 'message' => "Detail dokumen karyawan '{$user->nama}' berhasil ditampilkan.",

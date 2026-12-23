@@ -34,7 +34,7 @@ class MateriPelatihanController extends Controller
                 ], Response::HTTP_NOT_FOUND);
             }
 
-            $baseUrl = "https://192.168.0.20/RskiSistem24/file-storage/public";
+            $baseUrl = config('storage_server.public_url');
             $formattedData = $data_pelatihan->map(function ($pelatihan) use ($baseUrl) {
                 return [
                     'id' => $pelatihan->id,
@@ -201,7 +201,7 @@ class MateriPelatihanController extends Controller
                 ], Response::HTTP_NOT_FOUND);
             }
 
-            $baseUrl = "https://192.168.0.20/RskiSistem24/file-storage/public";
+            $baseUrl = config('storage_server.public_url');
             $formattedData = [
                 'id' => $data_pelatihan->id,
                 'judul' => $data_pelatihan->judul,

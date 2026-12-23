@@ -77,7 +77,7 @@ class Karyawan_KeluargaController extends Controller
                 ];
             });
 
-            $baseUrl = env('STORAGE_SERVER_DOMAIN');
+            $baseUrl = config('storage_server.public_url');
             return response()->json([
                 'status' => Response::HTTP_OK,
                 'message' => "Detail keluarga karyawan '{$user->nama}' berhasil ditampilkan.",

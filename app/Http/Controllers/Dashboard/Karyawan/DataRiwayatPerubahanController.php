@@ -274,7 +274,7 @@ class DataRiwayatPerubahanController extends Controller
         }
 
         // $baseUrl = env('STORAGE_SERVER_DOMAIN');
-        $baseUrl = 'https://192.168.0.20/RskiSistem24/file-storage/public';
+        $baseUrl = config('storage_server.public_url');
         $formattedData = $dataPerubahan->map(function ($data_perubahan) use ($baseUrl) {
             $relasiUser = $data_perubahan->data_karyawans->users ?? null;
             $relasiVerifikator = $data_perubahan->verifikator_1_users ?? null;
@@ -516,7 +516,7 @@ class DataRiwayatPerubahanController extends Controller
             if (!$relasiVerifikasi) {
                 return response()->json([
                     'status' => Response::HTTP_NOT_FOUND,
-                    'message' => "Anda tidak memiliki hak akses untuk verifikasi riwayat perubahan data dengan modul '{$relasiVerifikasi->modul_verifikasis->label}'.",
+                    'message' => "Anda tidak memiliki hak akses untuk verifikasi riwayat perubahan data.",
                     'relasi_verifikasi' => null,
                 ], Response::HTTP_NOT_FOUND);
             }

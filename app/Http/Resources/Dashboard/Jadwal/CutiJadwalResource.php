@@ -68,7 +68,7 @@ class CutiJadwalResource extends JsonResource
                         'file_id' => $cuti_jadwal->users->foto_profiles->file_id,
                         'nama' => $cuti_jadwal->users->foto_profiles->nama,
                         'nama_file' => $cuti_jadwal->users->foto_profiles->nama_file,
-                        'path' => env('STORAGE_SERVER_DOMAIN') . $cuti_jadwal->users->foto_profiles->path,
+                        'path' => config('storage_server.public_url') . $cuti_jadwal->users->foto_profiles->path,
                         'ext' => $cuti_jadwal->users->foto_profiles->ext,
                         'size' => $cuti_jadwal->users->foto_profiles->size,
                     ] : null,

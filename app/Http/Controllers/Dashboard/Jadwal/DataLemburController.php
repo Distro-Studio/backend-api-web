@@ -21,6 +21,7 @@ use App\Http\Requests\StoreLemburKaryawanRequest;
 use App\Http\Requests\UpdateLemburKaryawanRequest;
 use App\Http\Resources\Dashboard\Jadwal\LemburJadwalResource;
 use App\Http\Resources\Publik\WithoutData\WithoutDataResource;
+use App\Services\HakCutiService;
 
 class DataLemburController extends Controller
 {
@@ -81,7 +82,7 @@ class DataLemburController extends Controller
                 ];
             }
 
-            $baseUrl = env('STORAGE_SERVER_DOMAIN');
+            $baseUrl = config('storage_server.public_url');
             return response()->json([
                 'status' => Response::HTTP_OK,
                 'message' => "Detail karyawan dan jadwalnya berhasil ditampilkan.",
@@ -325,7 +326,7 @@ class DataLemburController extends Controller
 
             $nonShiftData = NonShift::find(1);
 
-            $baseUrl = env('STORAGE_SERVER_DOMAIN');
+            $baseUrl = config('storage_server.public_url');
             $formattedData = $dataLembur->map(function ($lembur) use ($nonShiftData, $baseUrl) {
                 $unitKerja = $lembur->users->data_karyawans->unit_kerjas ?? null;
                 $jenisKaryawan = $unitKerja->jenis_karyawan ?? null;
@@ -387,6 +388,9 @@ class DataLemburController extends Controller
                     'jadwal_non_shift' => $jadwalNonShiftData,
                     'tgl_pengajuan' => $lembur->tgl_pengajuan,
                     'durasi' => $lembur->durasi,
+                    'tipe_lembur' => $lembur->tipe_lembur,
+                    'jam_mulai' => $lembur->jam_mulai,
+                    'jam_selesai' => $lembur->jam_selesai,
                     'catatan' => $lembur->catatan,
                     'created_at' => $lembur->created_at,
                     'updated_at' => $lembur->updated_at
@@ -425,10 +429,27 @@ class DataLemburController extends Controller
 
             $jenisKaryawan = $user->data_karyawans->unit_kerjas->jenis_karyawan ?? null;
 
-            if ($jenisKaryawan === 1) { // Jika jenis karyawan shift
-                $jadwal = Jadwal::find($data['jadwal_id']);
+            $data['tipe_lembur'] = $data['tipe_lembur'] ?? 'terjadwal';
+
+            if ($data['tipe_lembur'] === 'luar_jadwal') {
+                $mulai = Carbon::createFromFormat('d-m-Y', $data['tgl_pengajuan'])->setTimeFromTimeString($data['jam_mulai']);
+                $selesai = $mulai->copy()->setTimeFromTimeString($data['jam_selesai']);
+                if ($selesai->lte($mulai)) {
+                    $selesai->addDay(); // selesai keesokan harinya
+                }
+
+                if ($pesan = $this->bentrokLemburLuarJadwal($user->id, $mulai, $selesai)) {
+                    return response()->json(new WithoutDataResource(Response::HTTP_BAD_REQUEST, $pesan), Response::HTTP_BAD_REQUEST);
+                }
+
+                $data['jadwal_id'] = null;
+                $data['jam_mulai'] = $mulai->format('H:i:s');
+                $data['jam_selesai'] = $selesai->format('H:i:s');
+                $data['durasi'] = $mulai->diff($selesai)->format('%H:%I:%S');
+            } elseif ($jenisKaryawan === 1) { // Jika jenis karyawan shift
+                $jadwal = Jadwal::where('user_id', $user->id)->find($data['jadwal_id'] ?? null);
                 if (!$jadwal) {
-                    return response()->json(new WithoutDataResource(Response::HTTP_NOT_FOUND, 'Jadwal tidak ditemukan.'), Response::HTTP_NOT_FOUND);
+                    return response()->json(new WithoutDataResource(Response::HTTP_NOT_FOUND, 'Jadwal tidak ditemukan. Gunakan lembur di luar jadwal bila karyawan sedang libur.'), Response::HTTP_NOT_FOUND);
                 }
 
                 $data['tgl_pengajuan'] = Carbon::parse($jadwal->tgl_mulai)->format('d-m-Y');
@@ -438,8 +459,8 @@ class DataLemburController extends Controller
                 }
                 // Validasi tanggal mulai tidak boleh hari ini, atau hari yang sudah terlewat
                 $tgl_mulai = Carbon::createFromFormat('d-m-Y', $data['tgl_pengajuan'])->startOfDay();
-                $today = Carbon::today();
-                if ($tgl_mulai->lt($today)) {
+                $today = Carbon::today('Asia/Jakarta')->format('Y-m-d');
+                if ($tgl_mulai->format('Y-m-d') < $today) {
                     return response()->json(new WithoutDataResource(Response::HTTP_BAD_REQUEST, 'Tanggal pengajuan tidak boleh hari yang sudah terlewat.'), Response::HTTP_BAD_REQUEST);
                 }
             } else {
@@ -451,7 +472,6 @@ class DataLemburController extends Controller
             $minutes = (int)$timeParts[1];
             $seconds = (int)$timeParts[2];
             $data['durasi'] = ($hours * 3600) + ($minutes * 60) + $seconds;
-            $data['status_lembur_id'] = 1;
 
             $dataLembur = Lembur::create($data);
             $successMessage = "Lembur karyawan '{$dataLembur->users->nama}' berhasil ditambahkan.";
@@ -489,7 +509,7 @@ class DataLemburController extends Controller
             }
 
             // Format data untuk respon
-            $baseUrl = env('STORAGE_SERVER_DOMAIN');
+            $baseUrl = config('storage_server.public_url');
             $formattedData = [
                 'id' => $dataLembur->id,
                 'user' => [
@@ -516,6 +536,9 @@ class DataLemburController extends Controller
                 'jadwal' => $dataLembur->jadwals,
                 'tgl_pengajuan' => $dataLembur->tgl_pengajuan,
                 'durasi' => $durasi,
+                'tipe_lembur' => $dataLembur->tipe_lembur,
+                'jam_mulai' => $dataLembur->jam_mulai,
+                'jam_selesai' => $dataLembur->jam_selesai,
                 'catatan' => $dataLembur->catatan,
                 'created_at' => $dataLembur->created_at,
                 'updated_at' => $dataLembur->updated_at
@@ -659,6 +682,44 @@ class DataLemburController extends Controller
                 'message' => 'Terjadi kesalahan pada sistem. Silakan coba lagi nanti atau hubungi SIM RS.',
             ], Response::HTTP_INTERNAL_SERVER_ERROR);
         }
+    }
+
+    /** Pesan penolakan bila rentang lembur bertabrakan dengan shift, cuti, atau lembur lain. */
+    private function bentrokLemburLuarJadwal($userId, Carbon $mulai, Carbon $selesai): ?string
+    {
+        $bertabrakan = function ($tanggal, $jamDari, $jamSampai) use ($mulai, $selesai) {
+            $dari = Carbon::parse($tanggal)->setTimeFromTimeString($jamDari);
+            $sampai = $dari->copy()->setTimeFromTimeString($jamSampai);
+            if ($sampai->lte($dari)) {
+                $sampai->addDay();
+            }
+
+            return $dari->format('Y-m-d H:i:s') < $selesai->format('Y-m-d H:i:s') && $sampai->format('Y-m-d H:i:s') > $mulai->format('Y-m-d H:i:s');
+        };
+
+        $jadwalBentrok = Jadwal::with('shifts')
+            ->where('user_id', $userId)
+            ->whereBetween('tgl_mulai', [$mulai->copy()->subDay()->format('Y-m-d'), $selesai->format('Y-m-d')])
+            ->get()
+            ->contains(fn($jadwal) => $jadwal->shifts?->jam_from && $jadwal->shifts?->jam_to
+                && $bertabrakan($jadwal->tgl_mulai, $jadwal->shifts->jam_from, $jadwal->shifts->jam_to));
+        if ($jadwalBentrok) {
+            return 'Jam lembur bertabrakan dengan jadwal shift karyawan. Gunakan lembur terjadwal.';
+        }
+
+        $lemburBentrok = Lembur::where('user_id', $userId)
+            ->where('tipe_lembur', 'luar_jadwal')
+            ->get()
+            ->contains(fn($lembur) => $bertabrakan($lembur->tgl_pengajuan, $lembur->jam_mulai, $lembur->jam_selesai));
+        if ($lemburBentrok) {
+            return 'Karyawan sudah memiliki lembur pada jam tersebut.';
+        }
+
+        if (app(HakCutiService::class)->bentrok($userId, $mulai, $selesai)) {
+            return 'Karyawan memiliki cuti pada tanggal tersebut.';
+        }
+
+        return null;
     }
 
     private function createNotifikasiLembur($dataLembur)

@@ -18,6 +18,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Log;
 use Maatwebsite\Excel\Facades\Excel;
+use App\Services\HakCutiService;
 
 class DataHakCutiController extends Controller
 {
@@ -253,7 +254,7 @@ class DataHakCutiController extends Controller
                 ], Response::HTTP_NOT_FOUND);
             }
 
-            $baseUrl = env('STORAGE_SERVER_DOMAIN');
+            $baseUrl = config('storage_server.public_url');
 
             // Determine date range for used_kuota calculation
             if (! empty($filters['tgl_mulai']) && ! empty($filters['tgl_selesai'])) {
@@ -301,35 +302,14 @@ class DataHakCutiController extends Controller
                     'hak_cuti' => $group->filter(function ($hakCuti) {
                         return $hakCuti->tipe_cutis !== null;
                     })->map(function ($hakCuti) use ($startDate, $endDate) {
-                        $userId = $hakCuti->data_karyawans->user_id ?? null;
-
-                        if($hakCuti->tipe_cutis->is_alltime == 1) {
-                            $usedKuota = Cuti::query()
-                                ->where('tipe_cuti_id', $hakCuti->tipe_cuti_id)
-                                ->where('user_id', $userId)
-                                // ->where('verifikator_1', 1)
-                                ->where('verifikator_2', 1)
-                                ->sum('durasi');;
-                        } else {
-                            $usedKuota = Cuti::query()
-                                ->where('tipe_cuti_id', $hakCuti->tipe_cuti_id)
-                                ->where('user_id', $userId)
-                                // ->where('verifikator_1', 1)
-                                ->where('verifikator_2', 1)
-                                ->when($startDate && $endDate, function ($q) use ($startDate, $endDate) {
-                                    $q->whereRaw("
-                                        STR_TO_DATE(tgl_from, '%d-%m-%Y') <= ?
-                                        AND STR_TO_DATE(tgl_to, '%d-%m-%Y') >= ?
-                                    ", [$endDate, $startDate]);
-                                })
-                                ->sum('durasi');;
-                        }
+                        $ringkasan = app(HakCutiService::class)->ringkasan($hakCuti, $hakCuti->data_karyawans->user_id, $hakCuti->tipe_cutis, $startDate, $endDate);
 
                         return [
                             'id' => $hakCuti->tipe_cutis->id,
                             'nama' => $hakCuti->tipe_cutis->nama,
-                            'kuota' => $hakCuti->kuota,
-                            'used_kuota' => $usedKuota,
+                            'kuota' => $ringkasan['kuota'],
+                            'used_kuota' => $ringkasan['used_kuota'],
+                            'sisa_kuota' => $ringkasan['sisa_kuota'],
                             'is_need_requirement' => $hakCuti->tipe_cutis->is_need_requirement,
                             'keterangan' => $hakCuti->tipe_cutis->keterangan,
                             'cuti_administratif' => $hakCuti->tipe_cutis->cuti_administratif,
@@ -443,7 +423,7 @@ class DataHakCutiController extends Controller
                 return response()->json(new WithoutDataResource(Response::HTTP_NOT_FOUND, 'Data hak cuti tidak ditemukan.'), Response::HTTP_NOT_FOUND);
             }
 
-            $baseUrl = env('STORAGE_SERVER_DOMAIN');
+            $baseUrl = config('storage_server.public_url');
             $first = $hakCuti->first();
 
             $data = [
@@ -470,14 +450,17 @@ class DataHakCutiController extends Controller
                     'updated_at' => $first->data_karyawans->users->updated_at,
                 ],
                 'nik' => $first->data_karyawans->nik,
-                'hak_cuti' => $hakCuti->map(function ($hakCuti) {
+                'hak_cuti' => $hakCuti->filter(function ($hakCuti) {
                     return $hakCuti->tipe_cutis !== null;
                 })->map(function ($hakCuti) {
+                    $ringkasan = app(HakCutiService::class)->ringkasan($hakCuti, $hakCuti->data_karyawans->user_id, $hakCuti->tipe_cutis);
+
                     return [
                         'id' => $hakCuti->tipe_cutis->id,
                         'nama' => $hakCuti->tipe_cutis->nama,
-                        'kuota' => $hakCuti->kuota,
-                        'used_kuota' => $hakCuti->used_kuota,
+                        'kuota' => $ringkasan['kuota'],
+                        'used_kuota' => $ringkasan['used_kuota'],
+                        'sisa_kuota' => $ringkasan['sisa_kuota'],
                         'is_need_requirement' => $hakCuti->tipe_cutis->is_need_requirement,
                         'keterangan' => $hakCuti->tipe_cutis->keterangan,
                         'cuti_administratif' => $hakCuti->tipe_cutis->cuti_administratif,

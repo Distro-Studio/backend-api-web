@@ -204,7 +204,7 @@ class DataJadwalController extends Controller
 
             $groupedSchedules = $jadwal->groupBy('user_id');
             // $baseUrl = env('STORAGE_SERVER_DOMAIN');
-            $baseUrl = 'https://192.168.0.20/RskiSistem24/file-storage/public';
+            $baseUrl = config('storage_server.public_url');
             $result = $users->map(function ($user) use ($groupedSchedules, $date_range, $nonShift, $hariLibur, $request, $baseUrl) {
                 $user_schedule_array = array_fill_keys($date_range, null);
 
@@ -988,7 +988,7 @@ class DataJadwalController extends Controller
                 }
             }
 
-            $baseUrl = env('STORAGE_SERVER_DOMAIN');
+            $baseUrl = config('storage_server.public_url');
             return response()->json([
                 'status' => Response::HTTP_OK,
                 'message' => "Detail jadwal karyawan '{$user->nama}' berhasil ditampilkan.",

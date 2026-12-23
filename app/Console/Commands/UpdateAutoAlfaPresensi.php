@@ -4,6 +4,7 @@ namespace App\Console\Commands;
 
 use Carbon\Carbon;
 use App\Models\Jadwal;
+use App\Models\Lembur;
 use App\Models\Presensi;
 use App\Models\DataKaryawan;
 use Illuminate\Console\Command;
@@ -36,6 +37,8 @@ class UpdateAutoAlfaPresensi extends Command
         $presensiHariIni = Presensi::whereNotNull('jam_masuk')
             ->whereNull('jam_keluar')
             ->whereDate('jam_masuk', $kemarin)
+            // Lembur di luar jadwal bisa berakhir lewat tengah malam dan tidak dinilai alfa
+            ->whereNotIn('id', Lembur::whereNotNull('presensi_id')->select('presensi_id'))
             ->get();
         Log::info("Ada '{$presensiHariIni->count()}' presensi yang harus diperbarui.");
 

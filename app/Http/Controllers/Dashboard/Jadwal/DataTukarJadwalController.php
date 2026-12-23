@@ -450,7 +450,7 @@ class DataTukarJadwalController extends Controller
                 return response()->json(new WithoutDataResource(Response::HTTP_NOT_FOUND, 'Data penukaran jadwal karyawan tidak ditemukan.'), Response::HTTP_NOT_FOUND);
             }
 
-            $baseUrl = env('STORAGE_SERVER_DOMAIN');
+            $baseUrl = config('storage_server.public_url');
             $formattedData = $dataTukarJadwal->map(function ($tukar_jadwal) use ($baseUrl) {
                 $userId_karyawan_pengajuan = $tukar_jadwal->user_pengajuans->id ?? null;
                 $userId_karyawan_ditukar = $tukar_jadwal->user_ditukars->id ?? null;
@@ -855,7 +855,7 @@ class DataTukarJadwalController extends Controller
             $verifikator_1 = $tukarJadwal->verifikator_1_users;
             $verifikator_2 = $tukarJadwal->verifikator_2_admins;
 
-            $baseUrl = env('STORAGE_SERVER_DOMAIN');
+            $baseUrl = config('storage_server.public_url');
             $formattedData = [
                 'id' => $tukarJadwal->id,
                 'tanggal_pengajuan' => $tukarJadwal->created_at,
@@ -1034,7 +1034,7 @@ class DataTukarJadwalController extends Controller
                 if (!$relasiVerifikasi) {
                     return response()->json([
                         'status' => Response::HTTP_NOT_FOUND,
-                        'message' => "Anda tidak memiliki hak akses untuk verifikasi tukar jadwal tahap 1 dengan modul '{$relasiVerifikasi->modul_verifikasis->label}'.",
+                        'message' => "Anda tidak memiliki hak akses untuk verifikasi tukar jadwal tahap 1.",
                         'relasi_verifikasi' => null,
                     ], Response::HTTP_NOT_FOUND);
                 }
@@ -1127,7 +1127,7 @@ class DataTukarJadwalController extends Controller
                 if (!$relasiVerifikasi) {
                     return response()->json([
                         'status' => Response::HTTP_NOT_FOUND,
-                        'message' => "Anda tidak memiliki hak akses untuk verifikasi tukar jadwal tahap 2 dengan modul '{$relasiVerifikasi->modul_verifikasis->label}'.",
+                        'message' => "Anda tidak memiliki hak akses untuk verifikasi tukar jadwal tahap 2.",
                         'relasi_verifikasi' => null,
                     ], Response::HTTP_NOT_FOUND);
                 }

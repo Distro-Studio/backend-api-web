@@ -4,6 +4,8 @@ namespace App\Helpers;
 
 use Carbon\Carbon;
 use App\Helpers\RandomHelper;
+use App\Services\Payroll\Pph21Calculator;
+use App\Services\Payroll\PremiCalculator;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
@@ -111,95 +113,7 @@ class CalculateHelper
     // }
     public static function calculatedPremi($data_karyawan_id, $penghasilanBruto, $penghasilanBrutoTotal, $gajiPokok)
     {
-        // Ambil data premi yang dipilih untuk karyawan ini dari tabel pengurang_gajis
-        $premis = DB::table('pengurang_gajis')
-            ->join('premis', 'pengurang_gajis.premi_id', '=', 'premis.id')
-            ->where('pengurang_gajis.data_karyawan_id', $data_karyawan_id)
-            ->whereNull('pengurang_gajis.deleted_at')
-            ->select('premis.*')
-            ->get();
-
-        $totalPremi = 0;
-
-        foreach ($premis as $premi) {
-            $premiAmount = 0;
-            if ($premi->kategori_potongan_id == 3) { // gaji bruto total
-                $basisPengkali = $penghasilanBrutoTotal;
-            } else if ($premi->kategori_potongan_id == 2) { // gaji pokok
-                $basisPengkali = $gajiPokok;
-            } else {
-                $basisPengkali = $penghasilanBruto;
-            }
-
-            $basisPengkaliRate = $basisPengkali;
-
-            // Terapkan minimal maksimal rate jika ada
-            if (!is_null($premi->minimal_rate)) {
-                $basisPengkaliRate = max($basisPengkali, $premi->minimal_rate);
-                Log::info("Minimal rate: {$premi->minimal_rate} premi ID: {$premi->id} sumber potongan: {$basisPengkali}");
-            }
-            if (!is_null($premi->maksimal_rate)) {
-                $basisPengkaliRate = min($basisPengkali, $premi->maksimal_rate);
-                Log::info("Maksimal rate: {$premi->maksimal_rate} premi ID: {$premi->id} sumber potongan: {$basisPengkali}");
-            }
-
-            if ($premi->id == 1) { // BPJS Kesehatan
-                $dataKeluargas = DB::table('data_keluargas')
-                    ->where('data_karyawan_id', $data_karyawan_id)
-                    ->where('is_bpjs', 1)
-                    ->where('status_hidup', 1)
-                    ->whereNotNull('verifikator_1')
-                    ->get();
-
-                // Validasi bahwa semua anggota keluarga memiliki status_keluarga_id = 2
-                $allVerified = $dataKeluargas->every(function ($keluarga) {
-                    return $keluarga->status_keluarga_id == 2;
-                });
-
-                // Jika tidak semua anggota keluarga terverifikasi, kosongkan $dataKeluargas
-                if (!$allVerified) {
-                    $dataKeluargas = collect(); // Membuatnya kosong
-                }
-
-                // Keluarga Lainnya
-                $keluargaLainnya = $dataKeluargas->whereIn('hubungan', ['Anak Ke-4', 'Anak Ke-5', 'Bapak', 'Ibu', 'Bapak Mertua', 'Ibu Mertua']);
-
-                // Hitung premi untuk karyawan
-                $premi_bpjs_kes = ($premi->besaran_premi / 100) * $basisPengkaliRate;
-
-                // Hitung premi untuk keluarga lainnya (1% untuk setiap anggota keluarga lainnya)
-                $totalPremiKeluargaLainnya = $premi_bpjs_kes * $keluargaLainnya->count();
-
-                // Jika karyawan tidak memiliki keluarga BPJS, hanya hitung premi untuk karyawan saja
-                if ($dataKeluargas->isEmpty()) {
-                    $premiAmount = $premi_bpjs_kes;
-                    Log::info("Calculated BPJS Kesehatan premi: {$premiAmount} untuk karyawan ID: {$data_karyawan_id} tanpa keluarga BPJS.");
-                } else {
-                    $premiAmount = $premi_bpjs_kes + $totalPremiKeluargaLainnya;
-                    Log::info("Calculated BPJS Kesehatan premi: {$premiAmount} untuk karyawan ID: {$data_karyawan_id}, Total premi keluarga lainnya: {$premi_bpjs_kes}, Total premi keluarga lainnya: {$totalPremiKeluargaLainnya}");
-                }
-            } else {
-                // Cek has_custom_formula true
-                if ($premi->has_custom_formula) {
-                    if ($premi->jenis_premi == 0) { // Persentase
-                        $premiAmount = ($premi->besaran_premi / 100) * $basisPengkaliRate;
-                    } else {
-                        $premiAmount = $premi->besaran_premi;
-                    }
-                    Log::info("Calculated custom premi: {$premiAmount} premi ID: {$premi->id}");
-                } else {
-                    if ($premi->jenis_premi == 0) { // Persentase
-                        $premiAmount = ($premi->besaran_premi / 100) * $basisPengkali;
-                    } else {
-                        $premiAmount = $premi->besaran_premi;
-                    }
-                    Log::info("Calculated premi: {$premiAmount} premi ID: {$premi->id}");
-                }
-            }
-            $totalPremi += $premiAmount;
-        }
-
-        return $totalPremi;
+        return (new PremiCalculator())->untukKaryawan($data_karyawan_id, $penghasilanBruto, $penghasilanBrutoTotal, $gajiPokok)->sum('besaran');
     }
 
     public static function calculatedTagihanPotongan($dataKaryawan)
@@ -332,150 +246,14 @@ class CalculateHelper
     }
 
     // buat itung detail gajis
-    public static function calculatedPremiDetail($premi, $penghasilanBruto, $penghasilanBrutoTotal, $gajiPokok, $data_karyawan_id)
-    {
-        $premiAmount = 0;
-        if ($premi->kategori_potongan_id == 3) { // gaji bruto total
-            $basisPengkali = $penghasilanBrutoTotal;
-        } else if ($premi->kategori_potongan_id == 2) { // gaji pokok
-            $basisPengkali = $gajiPokok;
-        } else {
-            $basisPengkali = $penghasilanBruto;
-        }
-
-        $basisPengkaliRate = $basisPengkali;
-
-        // Terapkan minimal maksimal rate jika ada
-        if (!is_null($premi->minimal_rate)) {
-            $basisPengkaliRate = max($basisPengkali, $premi->minimal_rate);
-            Log::info("Minimal rate: {$premi->minimal_rate} premi ID: {$premi->id} sumber potongan: {$basisPengkali}");
-        }
-        if (!is_null($premi->maksimal_rate)) {
-            $basisPengkaliRate = min($basisPengkali, $premi->maksimal_rate);
-            Log::info("Maksimal rate: {$premi->maksimal_rate} premi ID: {$premi->id} sumber potongan: {$basisPengkali}");
-        }
-
-        if ($premi->id == 1) { // BPJS Kesehatan
-            // Ambil keluarga yang terdaftar BPJS
-            $dataKeluargas = DB::table('data_keluargas')
-                ->where('data_karyawan_id', $data_karyawan_id)
-                ->where('is_bpjs', 1)
-                ->where('status_hidup', 1)
-                ->whereNotNull('verifikator_1')
-                ->get();
-
-            // Validasi bahwa semua anggota keluarga memiliki status_keluarga_id = 2
-            $allVerified = $dataKeluargas->every(function ($keluarga) {
-                return $keluarga->status_keluarga_id == 2;
-            });
-
-            // Jika tidak semua anggota keluarga terverifikasi, kosongkan $dataKeluargas
-            if (!$allVerified) {
-                $dataKeluargas = collect(); // Membuatnya kosong
-            }
-
-            // Keluarga Inti
-            $keluargaLainnya = $dataKeluargas->whereIn('hubungan', ['Anak Ke-4', 'Anak Ke-5', 'Bapak', 'Ibu', 'Bapak Mertua', 'Ibu Mertua']);
-
-            // Hitung premi untuk karyawan
-            $premi_bpjs_kes = ($premi->besaran_premi / 100) * $basisPengkaliRate;
-
-            // Hitung premi untuk keluarga lainnya (1% untuk setiap anggota keluarga lainnya)
-            $totalPremiKeluargaLainnya = $premi_bpjs_kes * $keluargaLainnya->count();
-
-            // Jika karyawan tidak memiliki keluarga BPJS, hanya hitung premi untuk karyawan saja
-            if ($dataKeluargas->isEmpty()) {
-                $premiAmount = $premi_bpjs_kes;
-                Log::info("Calculated BPJS Kesehatan premi: {$premiAmount} untuk karyawan ID: {$data_karyawan_id} tanpa keluarga BPJS.");
-            } else {
-                $premiAmount = $premi_bpjs_kes + $totalPremiKeluargaLainnya;
-                Log::info("Calculated BPJS Kesehatan premi: {$premiAmount} untuk karyawan ID: {$data_karyawan_id}, Total premi keluarga lainnya: {$premi_bpjs_kes}, Total premi keluarga lainnya: {$totalPremiKeluargaLainnya}");
-            }
-        } else {
-            // Cek has_custom_formula true
-            if ($premi->has_custom_formula) {
-                if ($premi->jenis_premi == 0) { // Persentase
-                    $premiAmount = ($premi->besaran_premi / 100) * $basisPengkaliRate;
-                } else {
-                    $premiAmount = $premi->besaran_premi;
-                }
-                Log::info("Calculated custom premi: {$premiAmount} premi ID: {$premi->id}");
-            } else {
-                if ($premi->jenis_premi == 0) { // Persentase
-                    $premiAmount = ($premi->besaran_premi / 100) * $basisPengkali;
-                } else {
-                    $premiAmount = $premi->besaran_premi;
-                }
-                Log::info("Calculated premi: {$premiAmount} premi ID: {$premi->id}");
-            }
-        }
-
-        return $premiAmount;
-    }
-
     public static function calculatedPPH21ForMonths($brutoTotal, $ptkp_id)
     {
-        // Langkah 1: Ambil data PTKP dari data_karyawans
-        $ptkp = DB::table('ptkps')->where('id', $ptkp_id)->first();
-
-        // Langkah 2: Cocokkan kategori_ter_id pada tabel ptkps dengan id kategori ter pada tabel kategori_ters
-        $kategoriTer = DB::table('kategori_ters')->where('id', $ptkp->kategori_ter_id)->first();
-
-        // Langkah 3: Ambil nilai percentage pada tabel ters dengan syarat kategori_ter_id dan gaji bruto antara from_ter dan to_ter
-        $ters = DB::table('ters')
-            ->select('percentage')
-            ->where('kategori_ter_id', $kategoriTer->id)
-            ->where('from_ter', '<=', $brutoTotal)
-            ->where('to_ter', '>=', $brutoTotal)
-            ->first();
-
-        $pph21Bulanan = ($ters->percentage / 100) * $brutoTotal;
-        return ceil($pph21Bulanan);
+        return (new Pph21Calculator())->bulanan($brutoTotal, $ptkp_id);
     }
 
-    public static function calculatedPPH21ForDecember($dataKaryawan, $brutoTotal, $totalPremi, $totalTagihanPotongan, $ptkp_id)
+    public static function calculatedPPH21ForDecember($dataKaryawan, $brutoTotal, $totalPremi, $ptkp_id)
     {
-        // 1. Hitung bruto dan premi Desember
-        $penghasilanBrutoDesember = $brutoTotal;
-        $totalPremiDesember = $totalPremi;
-        $totalPotonganTagihanDesember = $totalTagihanPotongan;
-        $currentYear = Carbon::now('Asia/Jakarta')->year;
-
-        // 2. Jumlahkan bruto dan premi dari Januari hingga Desember
-        $totalBruto = DB::table('penggajians')
-            ->where('data_karyawan_id', $dataKaryawan)
-            ->whereYear('tgl_penggajian', $currentYear)
-            ->sum('gaji_bruto') + $penghasilanBrutoDesember;
-
-        $totalPremi = DB::table('penggajians')
-            ->where('data_karyawan_id', $dataKaryawan)
-            ->whereYear('tgl_penggajian', $currentYear)
-            ->sum('total_premi') + $totalPremiDesember + $totalPotonganTagihanDesember;
-
-        // 3. Kurangi total bruto dengan total premi
-        $penghasilanNeto = $totalBruto - $totalPremi;
-
-        // 4. Kurangi dengan biaya jabatan (5% dari total bruto)
-        $biayaJabatan = 0.05 * $totalBruto;
-        $biayaJabatan = min($biayaJabatan, 500000); // Batas maksimum Rp500.000
-        $penghasilanNetoSetelahBiayaJabatan = $penghasilanNeto - $biayaJabatan;
-
-        // 5. Kurangi dengan nilai PTKP
-        $nilaiPTKP = DB::table('ptkps')
-            ->where('id', $ptkp_id)
-            ->value('nilai');
-        $penghasilanKenaPajak = $penghasilanNetoSetelahBiayaJabatan - $nilaiPTKP;
-
-        // 6. Kalikan dengan tarif pajak 2021
-        $pph21Tahunan = self::calculatedPenghasilanKenaPajak($penghasilanKenaPajak);
-
-        // 7. Kurangi dengan jumlah PPh bulanan dari Januari hingga November
-        $pph21BulananTotal = DB::table('penggajians')
-            ->where('data_karyawan_id', $dataKaryawan)
-            ->whereBetween('tgl_penggajian', [Carbon::create($currentYear, 1, 1), Carbon::create($currentYear, 11, 30)])
-            ->sum('pph_21');
-        $pph21Desember = $pph21Tahunan - $pph21BulananTotal;
-        return ceil($pph21Desember);
+        return (new Pph21Calculator())->desember($dataKaryawan, $brutoTotal, $totalPremi, $ptkp_id);
     }
 
     public static function calculatedRewardBOR($data_karyawan_id, $sertakan_bor)
@@ -529,20 +307,6 @@ class CalculateHelper
 
     public static function calculatedPenghasilanKenaPajak($penghasilanKenaPajak)
     {
-        $pph21 = 0;
-        if ($penghasilanKenaPajak > 0) {
-            if ($penghasilanKenaPajak > 5000000000) {
-                $pph21 += 0.35 * $penghasilanKenaPajak;
-            } elseif ($penghasilanKenaPajak > 500000000) {
-                $pph21 += 0.30 * $penghasilanKenaPajak;
-            } elseif ($penghasilanKenaPajak > 250000000) {
-                $pph21 += 0.25 * $penghasilanKenaPajak;
-            } elseif ($penghasilanKenaPajak > 60000000) {
-                $pph21 += 0.15 * $penghasilanKenaPajak;
-            } else {
-                $pph21 += 0.05 * $penghasilanKenaPajak;
-            }
-        }
-        return $pph21;
+        return Pph21Calculator::pajakProgresif($penghasilanKenaPajak);
     }
 }
