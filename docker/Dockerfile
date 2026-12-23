@@ -16,5 +16,7 @@ COPY docker/php.ini /usr/local/etc/php/conf.d/sika.ini
 
 # vendor ikut dari git, sama seperti yang dipakai production
 COPY . /var/www/html
+# Header CORS di .htaccess hanya mengizinkan alamat production. Di staging Laravel yang mengirimnya
+RUN sed -i '/<IfModule mod_headers.c>/,/<\/IfModule>/d' public/.htaccess
 RUN mkdir -p storage/app/public storage/framework/cache/data storage/framework/sessions storage/framework/views storage/logs bootstrap/cache \
     && chown -R www-data:www-data storage bootstrap/cache

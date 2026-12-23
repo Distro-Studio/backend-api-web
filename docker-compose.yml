@@ -17,7 +17,7 @@ x-app: &app
     APP_ENV: staging
     APP_KEY: ${SIKA_APP_KEY:?belum diisi di Environment Dokploy atau docker/staging.env}
     APP_DEBUG: "${SIKA_APP_DEBUG:-false}"
-    APP_URL: ${SIKA_URL_ADMIN:-https://${SIKA_HOST:-localhost}:${SIKA_PORT_ADMIN:-3444}}
+    APP_URL: ${SIKA_URL_API_WEB:-https://backendhrisweb.exium.web.id}
     LOG_CHANNEL: stack
     DB_CONNECTION: mysql
     DB_HOST: sika-db
@@ -39,8 +39,8 @@ x-app: &app
     MAIL_FROM_ADDRESS: staging@sika.test
     MAIL_FROM_NAME: SIKA Staging
     # Alamat bawaan di config menunjuk production, jadi selalu diisi di sini
-    STORAGE_API_URL: ${SIKA_STORAGE_API_URL:-http://storage.invalid}
-    STORAGE_PUBLIC_URL: ${SIKA_STORAGE_PUBLIC_URL:-http://storage.invalid}
+    STORAGE_API_URL: ${SIKA_STORAGE_API_URL:-https://storagehris.exium.web.id}
+    STORAGE_PUBLIC_URL: ${SIKA_STORAGE_PUBLIC_URL:-https://storagehris.exium.web.id}
     USERNAME_STORAGE: ${SIKA_STORAGE_USERNAME:-}
     PASSWORD_STORAGE: ${SIKA_STORAGE_PASSWORD:-}
     MOBILE_URL: ${SIKA_URL_KARYAWAN:-https://${SIKA_HOST:-localhost}:${SIKA_PORT_KARYAWAN:-3443}}
@@ -94,6 +94,8 @@ services:
     restart: unless-stopped
     ports:
       - "127.0.0.1:${SIKA_PORT_API_WEB:-8000}:80"
+    # Ditulis ulang karena Dokploy menambah jaringan domain ke daftar ini saja
+    networks: [sika-staging]
     depends_on:
       migrasi:
         condition: service_completed_successfully

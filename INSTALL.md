@@ -124,20 +124,30 @@ File Docker di keempat repo tidak dibaca oleh PHP, npm, maupun PM2, jadi aman ik
 
 Keempat repo punya `docker-compose.yml` sendiri. Database, Mailpit, dan queue worker ada di `backend-api-web`, jadi repo itu **selalu di-deploy lebih dulu**. Repo lain gagal dengan pesan `network sika-staging ... could not be found` bila urutannya terbalik.
 
-Browser cukup membuka aplikasi admin dan karyawan. Panggilan `/api` diteruskan ke backend di dalam jaringan Docker, sehingga API tidak butuh domain.
+| Yang memanggil | Alamat |
+|---|---|
+| Frontend admin | API `https://backendhrisweb.exium.web.id` |
+| Frontend karyawan | API `https://backendhrismobile.exium.web.id` |
+| Kedua backend | Storage `https://storagehris.exium.web.id` |
+
+Alamat ini sudah menjadi nilai bawaan di `docker-compose.yml`. Frontend tidak menyimpan alamat storage sendiri: link foto dan dokumen dikirim oleh backend dan sudah berisi alamat di atas.
 
 ### Lewat Dokploy
 
-1. **Domain.** Arahkan dua domain ke server, misalnya `admin-staging.contoh.com` dan `karyawan-staging.contoh.com`. HTTPS wajib, karena kamera dan lokasi tidak berjalan di HTTP.
+1. **Domain.** Siapkan satu domain untuk masing-masing frontend. HTTPS wajib, karena kamera dan lokasi tidak berjalan di HTTP. Bila domain lewat Cloudflare, mode SSL/TLS harus *Full*; mode *Flexible* menyebabkan redirect berulang.
 2. **Akses GitHub.** Repo tersebar di dua organisasi (`Distro-Studio` dan `exium-studio`). Hubungkan GitHub App Dokploy ke keduanya, atau pakai provider Git dengan SSH key.
 3. **Buat empat service** bertipe **Compose** (Compose Type: *Docker Compose*, bukan *Stack*) dalam satu project. Untuk masing-masing pilih repo, branch `feature/perbaikan-mom-april-2026`, dan Compose Path `./docker-compose.yml`.
 4. **Environment.** Isi `docker/staging.env.example`, lalu tempel isi yang sama ke tab Environment keempat service. Biarkan pembuatan file `.env` tetap aktif, serta *Isolated Deployment* dan *Randomize Compose* tetap mati, karena keempat service harus saling terhubung.
-5. **Domains.** Hanya untuk dua frontend, dengan HTTPS aktif:
+5. **Domains.** Pasang di masing-masing service, dengan HTTPS aktif:
 
-   | Repo | Service Name | Container Port |
-   |---|---|---|
-   | `rski-personalia` | `sika-admin` | 80 |
-   | `rski-karyawan` | `sika-karyawan` | 80 |
+   | Repo | Host | Service Name | Container Port |
+   |---|---|---|---|
+   | `backend-api-web` | `backendhrisweb.exium.web.id` | `sika-api-web` | 80 |
+   | `backend-api-mobile` | `backendhrismobile.exium.web.id` | `sika-api-mobile` | 80 |
+   | `rski-personalia` | domain admin | `sika-admin` | 80 |
+   | `rski-karyawan` | domain karyawan | `sika-karyawan` | 80 |
+
+   `storagehris.exium.web.id` dipasang di service storage, yang repo-nya terpisah.
 
 6. **Isi database**, sebelum deploy pertama:
    - **Data mirip production (disarankan):** unggah satu dump **terbaru** dari production ke `/etc/dokploy/compose/<nama-app-backend-web>/files/mysql-init/` di server. Buat foldernya bila belum ada. Nama app terlihat di halaman service.
@@ -148,7 +158,7 @@ Jangan menaruh dump di folder repo pada server, karena Dokploy menghapus folder 
 
 ### Tanpa Dokploy
 
-1. Salin `docker/staging.env.example` menjadi `docker/staging.env`. Hapus `SIKA_URL_ADMIN`, `SIKA_URL_KARYAWAN`, dan `SIKA_DUMP_DIR`, lalu isi `SIKA_HOST` dengan IP server. Salin file yang sama ke tiga repo lainnya.
+1. Salin `docker/staging.env.example` menjadi `docker/staging.env`. Hapus `SIKA_URL_ADMIN`, `SIKA_URL_KARYAWAN`, dan `SIKA_DUMP_DIR`. Isi `SIKA_HOST` dengan IP server, `SIKA_URL_API_WEB=https://IP:3444`, dan `SIKA_URL_API_MOBILE=https://IP:3443`. Salin file yang sama ke tiga repo lainnya.
 2. Bila memakai dump production, taruh di `docker/mysql/init/`. File di sana tidak ikut git.
 3. Jalankan di setiap repo dengan urutan yang sama:
 
@@ -174,8 +184,7 @@ File `db_rski_personalia*.sql` di repo tidak bisa dipakai karena strukturnya ter
 
 ### Batasan staging
 
-- **Foto dan dokumen** membutuhkan server storage khusus staging di `SIKA_STORAGE_*`. Selama kosong, unggahan gagal, termasuk foto presensi. Jangan isi alamat storage production.
-- Alamat storage harus HTTPS. Browser memblokir gambar HTTP di halaman HTTPS.
+- **Foto dan dokumen** membutuhkan `storagehris.exium.web.id` yang sudah menyala, dengan akun yang sama seperti `SIKA_STORAGE_USERNAME` dan `SIKA_STORAGE_PASSWORD`. Tanpa itu unggahan gagal, termasuk foto presensi.
 - Push notification mati, karena kredensial Firebase production sengaja tidak dipakai.
 
 ## Masalah umum
