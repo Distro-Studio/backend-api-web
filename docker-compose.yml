@@ -1,0 +1,128 @@
+# STAGING. Production tidak memakai file ini. Panduan: "Staging dengan Docker" di INSTALL.md
+# Dokploy: isi tab Environment, lalu Deploy.
+# Manual: docker compose --env-file docker/staging.env up -d --build
+#   --env-file wajib: tanpa itu Docker membaca .env repo, yang bisa berisi nilai production.
+name: sika-web
+
+x-app: &app
+  build:
+    context: .
+    dockerfile: docker/Dockerfile
+  image: sika-staging-api-web
+  networks: [sika-staging]
+  volumes:
+    - storage:/var/www/html/storage
+  environment: &env
+    APP_NAME: SIKA Staging
+    APP_ENV: staging
+    APP_KEY: ${SIKA_APP_KEY:?belum diisi di Environment Dokploy atau docker/staging.env}
+    APP_DEBUG: "${SIKA_APP_DEBUG:-false}"
+    APP_URL: ${SIKA_URL_ADMIN:-https://${SIKA_HOST:-localhost}:${SIKA_PORT_ADMIN:-3444}}
+    LOG_CHANNEL: stack
+    DB_CONNECTION: mysql
+    DB_HOST: sika-db
+    DB_PORT: 3306
+    DB_DATABASE: sika
+    DB_USERNAME: sika
+    DB_PASSWORD: ${SIKA_DB_PASSWORD:?belum diisi di Environment Dokploy atau docker/staging.env}
+    CACHE_DRIVER: file
+    SESSION_DRIVER: file
+    QUEUE_CONNECTION: database
+    FILESYSTEM_DISK: local
+    # Semua email ditahan di Mailpit, tidak ada yang terkirim ke karyawan
+    MAIL_MAILER: smtp
+    MAIL_HOST: sika-mailpit
+    MAIL_PORT: 1025
+    MAIL_USERNAME: ""
+    MAIL_PASSWORD: ""
+    MAIL_ENCRYPTION: ""
+    MAIL_FROM_ADDRESS: staging@sika.test
+    MAIL_FROM_NAME: SIKA Staging
+    # Alamat bawaan di config menunjuk production, jadi selalu diisi di sini
+    STORAGE_API_URL: ${SIKA_STORAGE_API_URL:-http://storage.invalid}
+    STORAGE_PUBLIC_URL: ${SIKA_STORAGE_PUBLIC_URL:-http://storage.invalid}
+    USERNAME_STORAGE: ${SIKA_STORAGE_USERNAME:-}
+    PASSWORD_STORAGE: ${SIKA_STORAGE_PASSWORD:-}
+    MOBILE_URL: ${SIKA_URL_KARYAWAN:-https://${SIKA_HOST:-localhost}:${SIKA_PORT_KARYAWAN:-3443}}
+    # Login memakai token, bukan cookie
+    SANCTUM_STATEFUL_DOMAINS: sanctum.invalid
+    DIKLAT_WAJIB_PRESENSI: ${SIKA_DIKLAT_WAJIB_PRESENSI:-false}
+    FIREBASE_PROJECT_ID: ""
+    FIREBASE_CREDENTIALS_FILE: ""
+
+services:
+  sika-db:
+    image: mysql:8.0
+    # Dua opsi terakhir mempercepat impor dan penulisan. Cukup aman untuk staging, jangan ditiru di production.
+    command: --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci --skip-log-bin --innodb-flush-log-at-trx-commit=2
+    restart: unless-stopped
+    environment:
+      MYSQL_DATABASE: sika
+      MYSQL_USER: sika
+      MYSQL_PASSWORD: ${SIKA_DB_PASSWORD}
+      MYSQL_RANDOM_ROOT_PASSWORD: "yes"
+    volumes:
+      - db:/var/lib/mysql
+      # File .sql di folder ini diimpor sekali, saat volume db masih kosong
+      - ${SIKA_DUMP_DIR:-./docker/mysql/init}:/docker-entrypoint-initdb.d:ro
+    ports:
+      - "127.0.0.1:${SIKA_PORT_DB:-3307}:3306"
+    healthcheck:
+      # Lewat TCP, karena saat impor awal MySQL hanya membuka socket
+      test: ["CMD-SHELL", "mysql -h 127.0.0.1 -u sika -p$$MYSQL_PASSWORD -e 'SELECT 1' sika"]
+      interval: 5s
+      timeout: 5s
+      retries: 120
+    networks: [sika-staging]
+
+  sika-mailpit:
+    image: axllent/mailpit
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${SIKA_PORT_MAILPIT:-8025}:8025"
+    networks: [sika-staging]
+
+  migrasi:
+    <<: *app
+    command: sh docker/migrasi.sh
+    depends_on:
+      sika-db:
+        condition: service_healthy
+
+  sika-api-web:
+    <<: *app
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${SIKA_PORT_API_WEB:-8000}:80"
+    depends_on:
+      migrasi:
+        condition: service_completed_successfully
+
+  queue:
+    <<: *app
+    restart: unless-stopped
+    user: www-data
+    command: php artisan queue:work --tries=3 --timeout=1800
+    depends_on:
+      migrasi:
+        condition: service_completed_successfully
+
+  # Hanya berjalan bila diminta: tambahkan --profile jadwal
+  scheduler:
+    <<: *app
+    profiles: [jadwal]
+    restart: unless-stopped
+    user: www-data
+    command: php artisan schedule:work
+    depends_on:
+      migrasi:
+        condition: service_completed_successfully
+
+volumes:
+  db:
+  storage:
+
+# Dibuat oleh repo ini dan dipakai tiga repo lainnya
+networks:
+  sika-staging:
+    name: sika-staging

@@ -1,0 +1,3 @@
+staging.env
+mysql/init/*
+!mysql/init/.gitkeep

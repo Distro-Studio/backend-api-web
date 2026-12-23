@@ -86,6 +86,8 @@ class PerubahanKeluargaSeeder extends Seeder
                     'riwayat_perubahan_id' => $riwayatPerubahan->id,
                     'data_keluarga_id' => $data['data_keluarga_id'],
                     'nama_keluarga' => $data['nama_keluarga'],
+                    'tgl_lahir' => sprintf('%02d-%02d-%d', rand(1, 28), rand(1, 12), rand(1950, 2010)),
+                    'status_keluarga_id' => 1,
                     'hubungan' => $data['hubungan'],
                     'pendidikan_terakhir' => $data['pendidikan_terakhir'],
                     'status_hidup' => $data['status_hidup'],
