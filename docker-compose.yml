@@ -43,7 +43,7 @@ x-app: &app
     STORAGE_PUBLIC_URL: ${SIKA_STORAGE_PUBLIC_URL:-https://storagehris.exium.web.id}
     USERNAME_STORAGE: ${SIKA_STORAGE_USERNAME:-}
     PASSWORD_STORAGE: ${SIKA_STORAGE_PASSWORD:-}
-    MOBILE_URL: ${SIKA_URL_KARYAWAN:-https://${SIKA_HOST:-localhost}:${SIKA_PORT_KARYAWAN:-3443}}
+    MOBILE_URL: ${SIKA_URL_KARYAWAN:-http://localhost:3101}
     # Login memakai token, bukan cookie
     SANCTUM_STATEFUL_DOMAINS: sanctum.invalid
     DIKLAT_WAJIB_PRESENSI: ${SIKA_DIKLAT_WAJIB_PRESENSI:-false}
@@ -93,7 +93,7 @@ services:
     <<: *app
     restart: unless-stopped
     ports:
-      - "127.0.0.1:${SIKA_PORT_API_WEB:-8000}:80"
+      - "3102:80"
     # Ditulis ulang karena Dokploy menambah jaringan domain ke daftar ini saja
     networks: [sika-staging]
     depends_on:

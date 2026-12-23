@@ -132,6 +132,15 @@ Keempat repo punya `docker-compose.yml` sendiri. Database, Mailpit, dan queue wo
 
 Alamat ini sudah menjadi nilai bawaan di `docker-compose.yml`. Frontend tidak menyimpan alamat storage sendiri: link foto dan dokumen dikirim oleh backend dan sudah berisi alamat di atas.
 
+| Aplikasi | Port di server |
+|---|---|
+| Frontend admin (`rski-personalia`) | 3100 |
+| Frontend karyawan (`rski-karyawan`) | 3101 |
+| Backend web | 3102 |
+| Backend mobile | 3103 |
+
+Port ditulis langsung di `docker-compose.yml` masing-masing repo dan melayani HTTP. Kamera dan lokasi hanya berjalan lewat domain HTTPS.
+
 ### Lewat Dokploy
 
 1. **Domain.** Siapkan satu domain untuk masing-masing frontend. HTTPS wajib, karena kamera dan lokasi tidak berjalan di HTTP. Bila domain lewat Cloudflare, mode SSL/TLS harus *Full*; mode *Flexible* menyebabkan redirect berulang.
@@ -147,6 +156,8 @@ Alamat ini sudah menjadi nilai bawaan di `docker-compose.yml`. Frontend tidak me
    | `rski-personalia` | domain admin | `sika-admin` | 80 |
    | `rski-karyawan` | domain karyawan | `sika-karyawan` | 80 |
 
+   Container Port tetap **80**, bukan 3100-3103. Port 3100-3103 adalah port di server, sedangkan Dokploy menghubungi container langsung.
+
    `storagehris.exium.web.id` dipasang di service storage, yang repo-nya terpisah.
 
 6. **Isi database**, sebelum deploy pertama:
@@ -158,7 +169,7 @@ Jangan menaruh dump di folder repo pada server, karena Dokploy menghapus folder 
 
 ### Tanpa Dokploy
 
-1. Salin `docker/staging.env.example` menjadi `docker/staging.env`. Hapus `SIKA_URL_ADMIN`, `SIKA_URL_KARYAWAN`, dan `SIKA_DUMP_DIR`. Isi `SIKA_HOST` dengan IP server, `SIKA_URL_API_WEB=https://IP:3444`, dan `SIKA_URL_API_MOBILE=https://IP:3443`. Salin file yang sama ke tiga repo lainnya.
+1. Salin `docker/staging.env.example` menjadi `docker/staging.env`. Hapus baris `SIKA_DUMP_DIR`. Bila API belum punya domain, isi `SIKA_URL_API_WEB=http://IP:3102` dan `SIKA_URL_API_MOBILE=http://IP:3103`. Salin file yang sama ke tiga repo lainnya.
 2. Bila memakai dump production, taruh di `docker/mysql/init/`. File di sana tidak ikut git.
 3. Jalankan di setiap repo dengan urutan yang sama:
 
@@ -166,7 +177,7 @@ Jangan menaruh dump di folder repo pada server, karena Dokploy menghapus folder 
    docker compose --env-file docker/staging.env up -d --build
    ```
 
-Admin terbuka di `https://IP:3444`, karyawan di `https://IP:3443`. Browser memperingatkan soal sertifikat karena dibuat sendiri; pilih lanjutkan.
+Admin terbuka di `http://IP:3100`, karyawan di `http://IP:3101`.
 
 ### Login data contoh
 
