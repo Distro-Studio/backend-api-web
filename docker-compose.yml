@@ -5,10 +5,9 @@
 name: sika-web
 
 x-app: &app
-  build:
-    context: .
-    dockerfile: docker/Dockerfile
   image: sika-staging-api-web
+  # Image ini hanya ada di server, jangan dicari di internet
+  pull_policy: never
   networks: [sika-staging]
   volumes:
     - storage:/var/www/html/storage
@@ -91,6 +90,11 @@ services:
 
   sika-api-web:
     <<: *app
+    # Hanya service ini yang mem-build. Bila lebih dari satu, penyimpanan image yang sama bisa bertabrakan
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    pull_policy: build
     restart: unless-stopped
     ports:
       - "3102:80"
