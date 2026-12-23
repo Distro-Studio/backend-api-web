@@ -105,7 +105,7 @@ class DataKaryawanController extends Controller
         ], Response::HTTP_NOT_FOUND);
       }
 
-      $baseUrl = env('STORAGE_SERVER_DOMAIN');
+      $baseUrl = 'https://storage.sikarski.cloud';
       $formattedData = $userNonShift->map(function ($user) use ($baseUrl) {
         $unitKerja = $user->data_karyawans->unit_kerjas ?? null;
 
@@ -168,7 +168,7 @@ class DataKaryawanController extends Controller
         ], Response::HTTP_NOT_FOUND);
       }
 
-      $baseUrl = env('STORAGE_SERVER_DOMAIN');
+      $baseUrl = 'https://storage.sikarski.cloud';
       $formattedData = $userShift->map(function ($user) use ($baseUrl) {
         $unitKerja = $user->data_karyawans->unit_kerjas ?? null;
 
@@ -228,7 +228,7 @@ class DataKaryawanController extends Controller
         ], Response::HTTP_NOT_FOUND);
       }
 
-      $baseUrl = env('STORAGE_SERVER_DOMAIN');
+      $baseUrl = 'https://storage.sikarski.cloud';
       $formattedData = $users->map(function ($user) use ($baseUrl) {
         $unitKerja = $user->data_karyawans->unit_kerjas ?? null;
         $statusKaryawan = $user->data_karyawans->status_karyawans ?? null;
@@ -982,7 +982,7 @@ class DataKaryawanController extends Controller
       }
 
       // $baseUrl = env('STORAGE_SERVER_DOMAIN');
-      $baseUrl = 'https://192.168.0.20/RskiSistem24/file-storage/public';
+      $baseUrl = 'https://storage.sikarski.cloud';
       $formattedData = $dataKaryawan->map(function ($karyawan) use ($isSuperAdmin, $baseUrl) {
         $dataKeluargas = $karyawan->data_keluargas;
         $ayah = $dataKeluargas->where('hubungan', 'Ayah')->first();
@@ -1331,7 +1331,7 @@ class DataKaryawanController extends Controller
 
       // Format the karyawan data
       // $baseUrl = env('STORAGE_SERVER_DOMAIN');
-      $baseUrl = 'https://192.168.0.20/RskiSistem24/file-storage/public';
+      $baseUrl = 'https://storage.sikarski.cloud';
       $formattedData = [
         'id' => $karyawan->id,
         'user' => [
@@ -1592,7 +1592,7 @@ class DataKaryawanController extends Controller
       }
 
       // Format the karyawan data
-      $baseUrl = env('STORAGE_SERVER_DOMAIN');
+      $baseUrl = 'https://storage.sikarski.cloud';
       $formattedData = [
         'id' => $karyawan->id,
         'user' => [

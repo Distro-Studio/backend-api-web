@@ -19,7 +19,7 @@ return [
 
   'allowed_methods' => ['*'],
 
-  'allowed_origins' => [env('FRONTEND_URL', 'https://localhost:3334'), 'https://localhost:3001'],
+  'allowed_origins' => ['*'],
 
   'allowed_origins_patterns' => [],
 
